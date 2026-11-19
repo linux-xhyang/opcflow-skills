@@ -248,3 +248,14 @@ No new T4 ran as part of this correction. Ticket 015 therefore remains
 blocked until the operator gives a fresh explicit authorization for exactly
 one real five-profile T4 against the deployed corrected release. Existing
 failed records remain immutable and selection must continue to fail closed.
+
+Manifest commit `92d53abbe9a9e11fb32b4eac84eb57304df889f8` was built and
+transactionally activated as clean release `0.1.0-ef9284b911495030`, with
+build digest
+`sha256:ef9284b9114950304edb0d8c325e095c5000332afe08fb1802874d987eb4177a`.
+Deployment operation
+`op_sha256:e861e0f70b44592cb6551cd438b2f3322286dda42471e002ded79391492aa002`
+completed. Post-deployment doctor reports `ready`, no pending operation, and
+all five managed role templates `ok`; the installed stable entry reports the
+same clean source revision and build identity. Herdr Core must be reloaded
+manually before newly launched role terminals use the updated templates.
