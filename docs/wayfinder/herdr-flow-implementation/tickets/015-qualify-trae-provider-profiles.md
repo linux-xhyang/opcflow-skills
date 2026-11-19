@@ -115,12 +115,12 @@ adapter version is `herdr-flow.trae-live-probe@2`; certification keys use
 `herdr-flow.provider-probe@2`, invalidating the old shape; and the acceptance
 catalog is `acceptance-cases@255`. The source correction is commit `b8211a4`.
 
-The correction then passed the complete local discovery suite: 340 tests
-passed. The only three discovery skips were the explicitly environment-gated
-live-Core tests; the formal acceptance runner subsequently enabled those tests
-and accepted T0 60/60 selectors, T1 138/138 selectors across 139 cases, T2
-53/53, and T3 3/3, with zero failure, error, skip, expected failure, or
-unexpected success. The accepted manifest binds source `b8211a4`, all 255
+The complete local discovery suite ran 340 tests: 337 passed and the three
+explicitly environment-gated live-Core tests were skipped. The formal
+acceptance runner subsequently enabled those tests and accepted T0 60/60
+selectors, T1 138/138 selectors across 139 cases, T2 53/53, and T3 3/3, with
+zero failure, error, skip, expected failure, or unexpected success. The
+accepted manifest binds source `b8211a4`, all 255
 catalog cases, input digest
 `sha256:e64bf46ae3f2e7f549c86ecce70dba2f899eb654e723bed8f44bb7f64d859ffd`,
 and manifest digest
