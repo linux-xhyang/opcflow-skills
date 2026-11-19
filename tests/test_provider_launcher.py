@@ -99,8 +99,6 @@ class ProviderLauncherTest(unittest.TestCase):
                     "embedded-herdr",
                     "--sandbox",
                     "workspace-write",
-                    "--permission-mode",
-                    "default",
                     "--ask-for-approval",
                     "never",
                     "--cd",
@@ -120,6 +118,8 @@ class ProviderLauncherTest(unittest.TestCase):
                 ),
             )
             self.assertEqual(plan.environment["TRAE_API_TOKEN"], "secret-value")
+            self.assertIn("--sandbox", plan.argv)
+            self.assertNotIn("--permission-mode", plan.argv)
             self.assertEqual(plan.environment["TERM"], "xterm-256color")
             self.assertEqual(plan.environment["COLORTERM"], "truecolor")
             self.assertNotIn("UNRELATED_SECRET", plan.environment)

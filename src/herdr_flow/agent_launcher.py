@@ -905,8 +905,6 @@ class ProviderLauncher:
             profile.launch_profile,
             "--sandbox",
             profile.sandbox,
-            "--permission-mode",
-            profile.permission_mode,
             "--ask-for-approval",
             profile.approval_policy,
             "--cd",

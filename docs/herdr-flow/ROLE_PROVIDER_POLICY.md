@@ -120,8 +120,13 @@ traecli --no-daemon ...
 lifecycle must remain inside the Herdr terminal rather than moving to the
 shared background server.
 
-The wrapper adds the resolved `--model`, `--sandbox`, `--permission-mode`,
-`--cd`, and tool allow/deny arguments. It never uses `--yolo`,
+The wrapper adds the resolved `--model`, `--sandbox`, `--ask-for-approval`,
+`--cd`, and tool allow/deny arguments. TRAE 0.216 rejects `permission_mode`
+when either `sandbox_mode` or `approval_policy` is also overridden. The first
+version therefore passes `sandbox=workspace-write` and
+`approval_policy=never`, while `permission_mode=default` remains validated and
+bound into the exact profile/key digest without becoming a conflicting argv
+override. The wrapper never uses `--yolo`,
 `danger-full-access`, or `bypass_permissions`. It never requests a Trae-created
 worktree because the Run uses the caller-supplied working directory.
 
