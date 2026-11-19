@@ -2181,8 +2181,7 @@ class BugLoopCoordinator:
         )
         authority_exact = (
             isinstance(capabilities, (list, tuple))
-            and {"write_exact_paths", "run_allowlisted"}
-            <= set(str(value) for value in capabilities)
+            and {"write_exact_paths"} <= set(str(value) for value in capabilities)
             and isinstance(writable_paths, (list, tuple))
             and tuple(str(value) for value in writable_paths)
             == cohort.owned_source_paths

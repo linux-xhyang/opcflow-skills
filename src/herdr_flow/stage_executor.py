@@ -30,7 +30,9 @@ from .providers import ProviderCertificationKey
 from .workflow import StageDefinition
 from .workspace import (
     CandidateManifest,
+    CommitReceipt,
     GeneratedWriteReceipt,
+    GitEffects,
     TaskOwnership,
     WorkspaceSafetyError,
 )
@@ -396,17 +398,6 @@ class StageExecutor:
             )
             if candidate_result is not None:
                 return candidate_result
-            if (
-                spec.provider_context is not None
-                and spec.stage.role == "developer"
-                and spec.projection.writable_target_paths
-            ):
-                return StageExecutionResult(
-                    disposition="human_required",
-                    reason_code="provider_exact_path_enforcement_unavailable",
-                    operation_id=operation_id,
-                    terminal_address=None,
-                )
             if not operation_existed:
                 self._adapter.require_template(spec.stage.template)
                 owner.prepare_operation(
@@ -585,6 +576,147 @@ class StageExecutor:
                 reason_code=None,
                 operation_id=operation_id,
                 terminal_address=launch.terminal.address,
+            )
+
+    def apply_commit_effect(
+        self,
+        spec: StageAttemptSpec,
+        *,
+        candidate: CandidateManifest,
+    ) -> CommitReceipt:
+        if spec.stage.role != "committer":
+            raise StageExecutionError(
+                "commit_effect_forbidden",
+                "only the Committer Stage can request a Coordinator Git effect",
+            )
+        expected_fingerprint = spec.expectation.subject_value.get(
+            "change_fingerprint"
+        )
+        if expected_fingerprint != str(candidate.fingerprint):
+            raise StageExecutionError(
+                "commit_intent_mismatch",
+                "Committer subject differs from the approved candidate",
+            )
+        target = spec.workspace_guard.baseline.member(
+            spec.workspace_guard.baseline.target_workspace
+        ).baseline
+        operation_id = derive_operation_id(
+            operation_id_version="herdr-flow.operation-id@1",
+            run_id=spec.run_id,
+            stage_id=spec.stage.id,
+            attempt_number=spec.attempt_number,
+            action_kind="git_commit",
+            action_ordinal=1,
+            subject_fingerprint=str(candidate.fingerprint),
+            input_digest=str(spec.expectation.input_set_digest),
+        )
+        with self._store.mutate(spec.run_id) as owner:
+            if owner.snapshot.input_set_digest != spec.expectation.input_set_digest:
+                raise StageExecutionError(
+                    "input_set_changed",
+                    "Commit effect Input Set differs from durable Run state",
+                )
+            artifact_key = (
+                f"{spec.stage.id}/{spec.attempt_number}/{spec.artifact_name}"
+            )
+            if artifact_key not in owner.snapshot.artifacts:
+                raise StageExecutionError(
+                    "commit_approval_missing",
+                    "Coordinator Git effect requires an accepted Commit approval",
+                )
+            _, accepted_artifact = owner.read_accepted_artifact(artifact_key)
+            approval = self._thaw_json(accepted_artifact)
+            if not isinstance(approval, dict):
+                raise StageExecutionError(
+                    "accepted_artifact_invalid",
+                    "accepted Commit approval is not an object",
+                )
+            decision = self._artifacts.validate_candidate(
+                approval,
+                expectation=spec.expectation,
+                format_repairs_used=0,
+            )
+            if not decision.accepted or approval.get("outcome") != "approved":
+                raise StageExecutionError(
+                    "commit_approval_invalid",
+                    "accepted Commit Artifact does not approve this effect",
+                )
+            payload = approval.get("payload")
+            if not isinstance(payload, dict):
+                raise StageExecutionError(
+                    "commit_approval_invalid",
+                    "accepted Commit approval payload is malformed",
+                )
+            exact_paths = tuple(
+                sorted(
+                    {
+                        path
+                        for entry in candidate.entries
+                        for path in (entry.path, entry.old_path)
+                        if path is not None
+                    },
+                    key=lambda path: path.encode("utf-8"),
+                )
+            )
+            subject = payload.get("subject")
+            if (
+                payload.get("base_head") != target.head
+                or payload.get("candidate_fingerprint")
+                != str(candidate.fingerprint)
+                or payload.get("exact_paths") != list(exact_paths)
+                or type(subject) is not str
+                or not subject
+                or any(character in subject for character in ("\x00", "\r", "\n"))
+            ):
+                raise StageExecutionError(
+                    "commit_intent_mismatch",
+                    "accepted Commit approval differs from the frozen intent",
+                )
+            message = subject.encode("utf-8") + b"\n"
+            if str(operation_id) in owner.snapshot.operations:
+                recovered = GitEffects.rehydrate(owner, operation_id)
+                if recovered.prepared.intent.message != message:
+                    raise StageExecutionError(
+                        "commit_intent_mismatch",
+                        "recovered Commit effect has different message bytes",
+                    )
+                try:
+                    return GitEffects.reconcile(
+                        owner,
+                        recovered.prepared,
+                        target,
+                        spec.workspace_guard.ownership,
+                        candidate,
+                        generated_receipt=spec.workspace_guard.generated_receipt,
+                    )
+                except WorkspaceSafetyError as error:
+                    if error.reason_code != "commit_effect_absent":
+                        raise
+                    return GitEffects.execute(
+                        owner,
+                        recovered.prepared,
+                        target,
+                        spec.workspace_guard.ownership,
+                        candidate,
+                        generated_receipt=spec.workspace_guard.generated_receipt,
+                    )
+            prepared = GitEffects.prepare(
+                owner,
+                operation_id,
+                target,
+                spec.workspace_guard.ownership,
+                candidate,
+                message=message,
+                generated_receipt=spec.workspace_guard.generated_receipt,
+            )
+            self._crash("after_commit_effect_prepare")
+            return GitEffects.execute(
+                owner,
+                prepared,
+                target,
+                spec.workspace_guard.ownership,
+                candidate,
+                generated_receipt=spec.workspace_guard.generated_receipt,
             )
 
     def observe(

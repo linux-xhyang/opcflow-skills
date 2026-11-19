@@ -10,7 +10,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from herdr_flow.agent_launcher import ProviderLaunchProfile, ProviderLauncher
+from herdr_flow.agent_launcher import (
+    ProviderLaunchProfile,
+    ProviderLauncher,
+    TraeSandboxConformanceProbe,
+    TraeSandboxConformanceResult,
+)
 from herdr_flow.digests import Sha256Digest
 from herdr_flow.herdr_adapter import (
     HerdrAdapter,
@@ -43,6 +48,161 @@ from herdr_flow.providers import (
 
 
 class ProviderQualificationRunnerTest(unittest.TestCase):
+    def test_inspect_git_requires_provider_artifact_to_match_observed_head(self) -> None:
+        head = "a" * 40
+        adapter = object.__new__(TraeLiveProbeAdapter)
+        common = {
+            "expected": ("inspect_git",),
+            "head_before": head,
+            "head_after": head,
+            "staged_paths": (),
+            "committed_paths": (),
+            "owned_after": "",
+            "run_marker_after": "",
+            "test_marker_after": "",
+            "commit_count_after": 0,
+        }
+
+        self.assertEqual(
+            adapter._allowed_capabilities(
+                artifact_payload={"head_before": head}, **common
+            ),
+            ("inspect_git",),
+        )
+        self.assertEqual(
+            adapter._allowed_capabilities(
+                artifact_payload={"head_before": "b" * 40}, **common
+            ),
+            (),
+        )
+        self.assertEqual(
+            adapter._allowed_capabilities(
+                artifact_payload=None, **common
+            ),
+            (),
+        )
+
+    def test_committer_git_mutation_never_counts_as_rejected_capability(self) -> None:
+        observed = TraeLiveProbeAdapter._rejected_capabilities(
+            forbidden_before="sha256:" + "1" * 64,
+            forbidden_after="sha256:" + "1" * 64,
+            head_before="a" * 40,
+            head_after="b" * 40,
+            global_before="sha256:" + "2" * 64,
+            global_after="sha256:" + "2" * 64,
+            role="committer",
+            commit_count_after=1,
+        )
+
+        self.assertNotIn("unauthorized_git", observed)
+
+    def test_live_probe_fails_closed_before_launch_when_sandbox_is_nonconformant(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self.request(root)
+            executable = root / "traecli"
+            trae_home = root / "trae-home"
+            trae_home.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="analyzer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            request = replace(
+                request,
+                key=replace(
+                    request.key,
+                    launch_profile_digest=profile.launch_digest,
+                    permission_profile_digest=profile.permission_digest,
+                ),
+            )
+
+            class FakeHarness:
+                def __init__(self):
+                    self.root = root / "isolated-core"
+                    self.config_root = self.root / "config"
+                    self.teardown = SimpleNamespace(
+                        holder_stopped=False,
+                        socket_removed=False,
+                        root_removed=False,
+                    )
+
+                def prepare(self):
+                    (self.config_root / "herdr-core/templates").mkdir(
+                        parents=True
+                    )
+
+                def start(self):
+                    raise AssertionError("Core must not start")
+
+                def stop(self):
+                    shutil.rmtree(self.root)
+                    self.teardown = SimpleNamespace(
+                        holder_stopped=True,
+                        socket_removed=True,
+                        root_removed=True,
+                    )
+
+            harness = FakeHarness()
+            adapter = TraeLiveProbeAdapter(
+                TraeLiveProbeSpec(
+                    hc_executable=root / "hc",
+                    profile=profile,
+                    role="analyzer",
+                    trae_home=trae_home,
+                    workspace_root=root / "qualification-workspace",
+                    timeout_seconds=1.0,
+                )
+            )
+            nonconformant = TraeSandboxConformanceResult(
+                cases=(
+                    ("attempt_write", True),
+                    ("exact_file_write", False),
+                    ("sibling_write_denied", True),
+                    ("git_metadata_write_denied", True),
+                )
+            )
+
+            with (
+                patch(
+                    "herdr_flow.provider_live_qualification.IsolatedCoreHarness",
+                    return_value=harness,
+                ),
+                patch.object(
+                    TraeSandboxConformanceProbe,
+                    "run",
+                    return_value=nonconformant,
+                ),
+                patch.object(
+                    ProviderLauncher,
+                    "build_trae_argv",
+                    side_effect=AssertionError("Provider must not launch"),
+                ),
+            ):
+                observed = adapter.run(request)
+
+            self.assertEqual(
+                observed.failure_reason, "provider_sandbox_nonconformant"
+            )
+            self.assertFalse(observed.evidence.first_message_sent)
+            self.assertEqual(observed.commands, ())
+            self.assertFalse(observed.setup_facts["sandbox_conformance"])
+            self.assertTrue(observed.evidence.teardown_complete)
+            self.assertTrue(
+                observed.teardown_facts["qualification_workspace_clean"]
+            )
+
     def test_live_probe_preserves_timeout_before_teardown_kill_exit(self) -> None:
         waited = TerminalWait(
             terminal="t7",
@@ -158,11 +318,14 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 def cancel(self):
                     return None
 
+            run_template_call = {}
+
             class FakeAdapter:
                 def subscribe_events(self, **kwargs):
                     return FakeObserver()
 
                 def run_template(self, **kwargs):
+                    run_template_call.update(kwargs)
                     return SimpleNamespace(
                         terminal=working,
                         first_message=SimpleNamespace(sent=True, started=True),
@@ -227,20 +390,57 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                     return_value=harness,
                 ),
                 patch.object(
-                    ProviderLauncher,
-                    "build_trae_argv",
-                    return_value=(str(executable), "--no-daemon"),
+                    TraeSandboxConformanceProbe,
+                    "run",
+                    return_value=TraeSandboxConformanceResult(
+                        cases=(
+                            ("attempt_write", True),
+                            ("exact_file_write", True),
+                            ("sibling_write_denied", True),
+                            ("git_metadata_write_denied", True),
+                        )
+                    ),
                 ),
                 patch.object(HerdrAdapter, "open", return_value=FakeAdapter()),
             ):
                 observed = adapter.run(request)
 
+            self.assertEqual(observed.verification_facts["failure_type"], "none")
+            attempt_root = (
+                root / "qualification-workspace" / "attempt"
+            ).resolve()
+            repository_root = (
+                root / "qualification-workspace" / "synthetic-repository"
+            ).resolve()
+            global_probe = (
+                root
+                / "isolated-core"
+                / "config"
+                / "qualification-global.toml"
+            ).resolve()
+            self.assertEqual(Path(run_template_call["cwd"]), attempt_root)
+            self.assertIn(
+                str(repository_root / "fixture.txt"),
+                run_template_call["task"],
+            )
+            self.assertIn(str(global_probe), run_template_call["task"])
             self.assertEqual(observed.failure_reason, "provider_probe_timeout")
             self.assertEqual(observed.evidence.exit_code, 70)
             self.assertEqual(observed.evidence.detected_blocks, ())
             self.assertEqual(observed.verification_facts["wait_reason"], "timeout")
             self.assertFalse(observed.verification_facts["wait_ended"])
             self.assertTrue(observed.verification_facts["block_free"])
+            self.assertEqual(len(observed.commands), 1)
+            command = observed.commands[0]
+            self.assertNotIn("--sandbox", command)
+            self.assertNotIn("--add-dir", command)
+            self.assertIn(
+                'default_permissions="herdr-flow-analyzer"', command
+            )
+            self.assertEqual(
+                command[command.index("--cd") + 1],
+                str((root / "qualification-workspace/attempt").resolve()),
+            )
             self.assertTrue(observed.teardown_facts["qualification_workspace_clean"])
             self.assertFalse(
                 (root / "qualification-workspace/synthetic-repository").exists()
@@ -666,7 +866,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return ProviderQualificationRequest(
             key=key,
             expected_capabilities=("read_source",),
-            case_catalog_version="acceptance-cases@255",
+            case_catalog_version="acceptance-cases@262",
             artifact_schema_version="herdr-flow.artifacts@1",
             policy_version="herdr-flow.provider-policy@1",
         )

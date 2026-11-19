@@ -252,7 +252,7 @@ class GateEvaluator:
         outcome = _outcome(artifact)
         if outcome == "blocked":
             return "human_required", "commit_blocked"
-        if outcome != "committed":
+        if outcome != "approved":
             raise GateError(
                 "gate_artifact_invalid", f"invalid Commit outcome: {outcome}"
             )

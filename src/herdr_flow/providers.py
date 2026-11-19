@@ -17,7 +17,7 @@ from .identities import ReasonCode
 CERTIFICATION_KEY_VERSION = "herdr-flow.provider-certification-key@1"
 CERTIFICATION_RECORD_VERSION = "herdr-flow.provider-certification-record@1"
 PROBE_EVIDENCE_VERSION = "herdr-flow.provider-probe-evidence@1"
-PROVIDER_PROBE_VERSION = "herdr-flow.provider-probe@2"
+PROVIDER_PROBE_VERSION = "herdr-flow.provider-probe@3"
 PROVIDER_CERTIFICATION_MAX_AGE = timedelta(days=7)
 PROVIDER_DOCTOR_VERSION = "herdr-flow.doctor.providers@1"
 

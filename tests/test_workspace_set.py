@@ -70,8 +70,8 @@ class WorkspaceSetTest(unittest.TestCase):
                 ("instruction", "skill"),
             )
             self.assertEqual(developer.writable_target_paths, ("src/task.txt",))
-            self.assertEqual(developer.writable_generated_roots, ("build",))
-            self.assertEqual(developer.allowed_commands, (("just", "pack"),))
+            self.assertEqual(developer.writable_generated_roots, ())
+            self.assertEqual(developer.allowed_commands, ())
             self.assertEqual(analyzer.readable_workspaces, ("target",))
             self.assertEqual(
                 analyzer.readable_workspace_roots, (target.root.resolve(),)
@@ -82,19 +82,12 @@ class WorkspaceSetTest(unittest.TestCase):
                 ("instruction", "test_entry"),
             )
             self.assertEqual(committer.writable_target_paths, ())
-            self.assertEqual(committer.git_pathspec, ("src/task.txt",))
+            self.assertEqual(committer.git_pathspec, ())
+            self.assertEqual(committer.capabilities, ("inspect_git",))
             self.assertNotIn("analysis_skills", developer.writable_target_paths)
             self.assertEqual(
                 tester.writable_local_roots,
-                tuple(
-                    (root / relative).resolve(strict=False)
-                    for relative in (
-                        "runs/tester",
-                        "scratch",
-                        "cache",
-                        "evidence",
-                    )
-                ),
+                ((root / "runs/tester").resolve(strict=False),),
             )
             self.assertTrue(tester.teardown_required)
 

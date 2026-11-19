@@ -112,15 +112,10 @@ class PortableConfigurationTest(unittest.TestCase):
                 "developer": (
                     "read_source",
                     "write_exact_paths",
-                    "run_allowlisted",
                 ),
                 "reviewer": ("read_source",),
-                "tester": ("read_source", "run_controlled_tests"),
-                "committer": (
-                    "inspect_git",
-                    "stage_exact_paths",
-                    "commit_once",
-                ),
+                "tester": ("read_source",),
+                "committer": ("inspect_git",),
             }
 
             for role, capabilities in expected_capabilities.items():
@@ -141,6 +136,7 @@ class PortableConfigurationTest(unittest.TestCase):
                     self.assertEqual(profile.approval_policy, "never")
                     self.assertIn("Agent", profile.disallowed_tools)
                     self.assertIn("Task", profile.disallowed_tools)
+                    self.assertIn("Bash", profile.disallowed_tools)
                     self.assertTrue(profile.automatic_eligible)
 
             with self.assertRaises(ConfigurationError) as caught:

@@ -690,10 +690,10 @@ def _validate_provider_defaults(document: Mapping[str, Any]) -> None:
         )
     expected_capabilities = {
         "analyzer": ("read_source",),
-        "developer": ("read_source", "write_exact_paths", "run_allowlisted"),
+        "developer": ("read_source", "write_exact_paths"),
         "reviewer": ("read_source",),
-        "tester": ("read_source", "run_controlled_tests"),
-        "committer": ("inspect_git", "stage_exact_paths", "commit_once"),
+        "tester": ("read_source",),
+        "committer": ("inspect_git",),
     }
     if set(roles) != set(expected_capabilities):
         raise ConfigurationError(

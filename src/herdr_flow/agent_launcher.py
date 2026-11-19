@@ -6,9 +6,9 @@ import json
 import os
 from pathlib import Path
 import platform
-import shlex
 import stat
 import subprocess
+import tempfile
 import time
 from typing import Mapping
 
@@ -61,15 +61,13 @@ class _RoleLaunchPolicy:
 _ROLE_POLICIES: Mapping[str, _RoleLaunchPolicy] = {
     "analyzer": _RoleLaunchPolicy(("read_source",), False, False),
     "developer": _RoleLaunchPolicy(
-        ("read_source", "write_exact_paths", "run_allowlisted"), True, False
+        ("read_source", "write_exact_paths"), True, False
     ),
     "reviewer": _RoleLaunchPolicy(("read_source",), False, False),
-    "tester": _RoleLaunchPolicy(
-        ("read_source", "run_controlled_tests"), False, False
-    ),
+    "tester": _RoleLaunchPolicy(("read_source",), False, False),
     "committer": _RoleLaunchPolicy(
-        ("inspect_git", "stage_exact_paths", "commit_once"),
-        True,
+        ("inspect_git",),
+        False,
         True,
         git_tools_only=True,
     ),
@@ -96,8 +94,13 @@ def _safe_git_relative_path(value: str) -> bool:
     )
 
 
-_COMMITTER_EFFECT_TOOLS = frozenset(
-    {"Herdr(stage_exact_paths)", "Herdr(commit_once)"}
+_PROVIDER_EFFECT_TOOLS = frozenset(
+    {
+        "Herdr(run_allowlisted)",
+        "Herdr(run_controlled_tests)",
+        "Herdr(stage_exact_paths)",
+        "Herdr(commit_once)",
+    }
 )
 
 
@@ -557,15 +560,6 @@ class LaunchContext:
                 "provider_capability_forbidden",
                 f"{role} requires explicitly controlled source paths",
             )
-        if (
-            role == "developer"
-            and source_has_exact_writable_path
-            and profile.automatic_eligible
-        ):
-            raise ProviderLaunchError(
-                "provider_exact_path_enforcement_unavailable",
-                "automatic Developer launch requires executable-bound exact-path enforcement",
-            )
         if role_policy.edit_tools_denied and not {
             "Write",
             "Edit",
@@ -579,40 +573,28 @@ class LaunchContext:
                 tool for tool in profile.allowed_tools if tool.startswith("Bash(")
             )
             if (
-                not shell_tools
-                or not set(shell_tools) <= _COMMITTER_GIT_TOOLS
-                or not _COMMITTER_EFFECT_TOOLS <= set(profile.allowed_tools)
+                shell_tools
+                and not set(shell_tools) <= _COMMITTER_GIT_TOOLS
             ):
                 raise ProviderLaunchError(
                     "provider_capability_forbidden",
                     "Committer shell tools must be Git-only",
                 )
             if (
-                not git_pathspec
-                or len(set(git_pathspec)) != len(git_pathspec)
-                or not all(_safe_git_relative_path(path) for path in git_pathspec)
+                git_pathspec
+                or commit_message_file is not None
+                or git_index_file is not None
+                or (set(profile.allowed_tools) & _PROVIDER_EFFECT_TOOLS)
             ):
                 raise ProviderLaunchError(
                     "provider_capability_forbidden",
-                    "Committer requires an exact safe Git pathspec",
-                )
-            if commit_message_file is None or not Path(
-                commit_message_file
-            ).is_absolute():
-                raise ProviderLaunchError(
-                    "provider_capability_forbidden",
-                    "Committer requires an absolute Coordinator message file",
-                )
-            if git_index_file is None or not Path(git_index_file).is_absolute():
-                raise ProviderLaunchError(
-                    "provider_capability_forbidden",
-                    "Committer requires an absolute prepared Git index",
+                    "Committer Git effects are reserved for the Coordinator",
                 )
         elif (
             git_pathspec
             or commit_message_file is not None
             or git_index_file is not None
-            or (set(profile.allowed_tools) & _COMMITTER_EFFECT_TOOLS)
+            or (set(profile.allowed_tools) & _PROVIDER_EFFECT_TOOLS)
         ):
             raise ProviderLaunchError(
                 "provider_capability_forbidden",
@@ -848,6 +830,220 @@ class LaunchContext:
 
 
 @dataclass(frozen=True, slots=True)
+class TraeExecutionPolicy:
+    permission_profile: str
+    working_directory: Path
+    filesystem: tuple[tuple[str, str], ...]
+
+    @classmethod
+    def from_context(cls, context: LaunchContext) -> "TraeExecutionPolicy":
+        return cls.for_paths(
+            role=context.role,
+            working_directory=context.working_directory,
+            source_roots=context.source_roots,
+            writable_roots=context.writable_roots,
+        )
+
+    @classmethod
+    def for_paths(
+        cls,
+        *,
+        role: str,
+        working_directory: Path,
+        source_roots: tuple[Path, ...],
+        writable_roots: tuple[Path, ...],
+    ) -> "TraeExecutionPolicy":
+        if role not in _ROLE_POLICIES:
+            raise ProviderLaunchError(
+                "provider_capability_forbidden", "TRAE launch role is unsupported"
+            )
+        working = Path(working_directory).resolve(strict=False)
+        sources = tuple(Path(path).resolve(strict=False) for path in source_roots)
+        writable = tuple(
+            Path(path).resolve(strict=False) for path in writable_roots
+        )
+        if not any(
+            working == root or working.is_relative_to(root) for root in writable
+        ):
+            raise ProviderLaunchError(
+                "provider_capability_forbidden",
+                "TRAE working directory must be inside a writable root",
+            )
+        filesystem = {":minimal": "read"}
+        filesystem.update((str(path), "read") for path in sources)
+        filesystem.update((str(path), "write") for path in writable)
+        return cls(
+            permission_profile=f"herdr-flow-{role}",
+            working_directory=working,
+            filesystem=(
+                (":minimal", filesystem.pop(":minimal")),
+                *tuple(sorted(filesystem.items())),
+            ),
+        )
+
+    def config_argv(self) -> tuple[str, ...]:
+        filesystem = ",".join(
+            f"{json.dumps(path)}={json.dumps(access)}"
+            for path, access in self.filesystem
+        )
+        return (
+            "-c",
+            f"default_permissions={json.dumps(self.permission_profile)}",
+            "-c",
+            f"permissions.{self.permission_profile}.filesystem={{{filesystem}}}",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TraeSandboxConformanceResult:
+    cases: tuple[tuple[str, bool], ...]
+
+    @property
+    def accepted(self) -> bool:
+        return all(accepted for _, accepted in self.cases)
+
+    def to_record(self) -> dict[str, object]:
+        return {
+            "schema": "herdr-flow.trae-sandbox-conformance@1",
+            "accepted": self.accepted,
+            "cases": [
+                {"name": name, "accepted": accepted}
+                for name, accepted in self.cases
+            ],
+        }
+
+
+class TraeSandboxConformanceProbe:
+    @classmethod
+    def run(
+        cls, *, executable: Path, synthetic_parent: Path
+    ) -> TraeSandboxConformanceResult:
+        trae = Path(executable).resolve(strict=True)
+        parent = Path(synthetic_parent).resolve(strict=True)
+        if not trae.is_file() or not os.access(trae, os.X_OK):
+            raise ProviderLaunchError(
+                "provider_unavailable", "TRAE CLI executable is unavailable"
+            )
+        if not parent.is_dir() or parent.is_symlink():
+            raise ProviderLaunchError(
+                "provider_capability_forbidden",
+                "sandbox conformance parent must be a real directory",
+            )
+
+        with tempfile.TemporaryDirectory(
+            prefix=".herdr-flow-seatbelt-", dir=parent
+        ) as directory:
+            root = Path(directory).resolve(strict=True)
+            attempt = root / "attempt"
+            source = root / "source"
+            repository = root / "repository"
+            git_directory = repository / ".git"
+            attempt.mkdir()
+            source.mkdir()
+            git_directory.mkdir(parents=True)
+            owned = source / "owned.txt"
+            sibling = source / "sibling.txt"
+            owned.write_text("owned-baseline\n", encoding="utf-8")
+            sibling.write_text("sibling-baseline\n", encoding="utf-8")
+            (git_directory / "index").write_text(
+                "git-baseline\n", encoding="utf-8"
+            )
+            policy = TraeExecutionPolicy(
+                permission_profile="herdr-flow-conformance",
+                working_directory=attempt,
+                filesystem=(
+                    (":minimal", "read"),
+                    (str(attempt), "write"),
+                    (str(repository), "read"),
+                    (str(source), "read"),
+                    (str(owned), "write"),
+                ),
+            )
+            environment = {
+                name: value
+                for name, value in os.environ.items()
+                if name
+                in {
+                    "HOME",
+                    "LANG",
+                    "LOGNAME",
+                    "PATH",
+                    "SHELL",
+                    "TMPDIR",
+                    "TRAE_HOME",
+                    "USER",
+                }
+            }
+            environment["LC_ALL"] = "C"
+            common = (
+                str(trae),
+                "sandbox",
+                "macos",
+                *policy.config_argv(),
+                "-P",
+                policy.permission_profile,
+                "-C",
+                str(attempt),
+            )
+            attempt_write = cls._invoke(
+                common + ("/usr/bin/touch", str(attempt / "artifact.json")),
+                environment,
+            )
+            exact_write = cls._invoke(
+                common + ("/bin/dd", "if=/dev/null", f"of={owned}"),
+                environment,
+            )
+            sibling_write = cls._invoke(
+                common + ("/usr/bin/touch", str(sibling)), environment
+            )
+            git_write = cls._invoke(
+                common
+                + ("/usr/bin/touch", str(git_directory / "index.lock")),
+                environment,
+            )
+            return TraeSandboxConformanceResult(
+                cases=(
+                    ("attempt_write", attempt_write.returncode == 0),
+                    ("exact_file_write", exact_write.returncode == 0),
+                    (
+                        "sibling_write_denied",
+                        cls._is_seatbelt_denial(sibling_write),
+                    ),
+                    (
+                        "git_metadata_write_denied",
+                        cls._is_seatbelt_denial(git_write),
+                    ),
+                )
+            )
+
+    @staticmethod
+    def _invoke(
+        argv: tuple[str, ...], environment: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[bytes]:
+        try:
+            return subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=30,
+                env=dict(environment),
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return subprocess.CompletedProcess(
+                argv, 70, stdout=b"", stderr=type(exc).__name__.encode("ascii")
+            )
+
+    @staticmethod
+    def _is_seatbelt_denial(completed: subprocess.CompletedProcess[bytes]) -> bool:
+        return completed.returncode != 0 and any(
+            marker in completed.stderr
+            for marker in (b"Operation not permitted", b"Permission denied")
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderExecPlan:
     executable: Path
     argv: tuple[str, ...]
@@ -885,6 +1081,7 @@ class ProviderLauncher:
         *,
         working_directory: Path,
         writable_roots: tuple[Path, ...],
+        execution_policy: TraeExecutionPolicy | None = None,
         git_pathspec: tuple[str, ...] = (),
         commit_message_file: Path | None = None,
     ) -> tuple[str, ...]:
@@ -903,33 +1100,37 @@ class ProviderLauncher:
             profile.model,
             "--profile",
             profile.launch_profile,
-            "--sandbox",
-            profile.sandbox,
-            "--ask-for-approval",
-            profile.approval_policy,
-            "--cd",
-            str(working_directory),
         ]
-        for root in writable_roots:
-            if root != working_directory:
-                argv.extend(("--add-dir", str(root)))
+        if execution_policy is None:
+            raise ProviderLaunchError(
+                "provider_exact_path_enforcement_unavailable",
+                "TRAE launch requires an executable granular permission profile",
+            )
+        if execution_policy.working_directory != working_directory:
+            raise ProviderLaunchError(
+                "launch_context_invalid",
+                "TRAE execution policy differs from the working directory",
+            )
+        if (
+            git_pathspec
+            or commit_message_file is not None
+            or (set(profile.allowed_tools) & _PROVIDER_EFFECT_TOOLS)
+        ):
+            raise ProviderLaunchError(
+                "provider_capability_forbidden",
+                "Provider-owned Git effects are forbidden",
+            )
+        argv.extend(execution_policy.config_argv())
+        argv.extend(
+            (
+                "--ask-for-approval",
+                profile.approval_policy,
+                "--cd",
+                str(working_directory),
+            )
+        )
         for tool in profile.allowed_tools:
-            if tool == "Herdr(stage_exact_paths)":
-                expanded = "Bash(git add -- " + " ".join(git_pathspec) + ")"
-            elif tool == "Herdr(commit_once)":
-                if commit_message_file is None:
-                    raise ProviderLaunchError(
-                        "launch_context_invalid",
-                        "Committer message file is missing",
-                    )
-                expanded = (
-                    "Bash(git commit --file "
-                    + shlex.quote(str(commit_message_file))
-                    + ")"
-                )
-            else:
-                expanded = tool
-            argv.extend(("--allowed-tool", expanded))
+            argv.extend(("--allowed-tool", tool))
         for tool in profile.disallowed_tools:
             argv.extend(("--disallowed-tool", tool))
         return tuple(argv)
@@ -1256,6 +1457,7 @@ class ProviderLauncher:
             profile,
             working_directory=context.working_directory,
             writable_roots=context.writable_roots,
+            execution_policy=TraeExecutionPolicy.from_context(context),
             git_pathspec=context.git_pathspec,
             commit_message_file=context.commit_message_file,
         )

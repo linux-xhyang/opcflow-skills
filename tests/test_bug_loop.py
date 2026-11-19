@@ -3607,7 +3607,6 @@ def verified_developer_authority_operation(
             "capabilities": [
                 "read_source",
                 "write_exact_paths",
-                "run_allowlisted",
             ],
         },
     }

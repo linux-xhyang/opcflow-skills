@@ -20,6 +20,7 @@ from herdr_flow.agent_launcher import (
 from herdr_flow.digests import Sha256Digest, canonical_sha256
 from herdr_flow.herdr_adapter import HerdrAdapter, HerdrAdapterError
 from herdr_flow.herdr_fake_core import ScriptedCall, StrictFakeCore
+from herdr_flow.identities import derive_operation_id
 from herdr_flow.run_store import RunStore
 from herdr_flow.stage_executor import (
     StageAttemptSpec,
@@ -30,7 +31,7 @@ from herdr_flow.stage_executor import (
     StageWorkspaceGuard,
 )
 from herdr_flow.workflow import StageDefinition
-from herdr_flow.workspace import WorkspaceInspector
+from herdr_flow.workspace import CandidateManifest, WorkspaceInspector
 from herdr_flow.workspace_set import WorkspaceSetInspector
 from tests.test_artifacts import artifact_candidate, valid_artifacts
 from tests.test_provider_launcher import captured_runtime_facts, certification_key
@@ -344,9 +345,7 @@ class StageLaunchRecoveryTest(unittest.TestCase):
             self.assertEqual(context.capabilities, ("read_source",))
             fake.assert_consumed()
 
-    def test_developer_launch_fails_closed_without_executable_exact_path_enforcement(
-        self,
-    ) -> None:
+    def test_developer_launch_publishes_executable_exact_path_context(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store, spec = self._store_and_spec(root)
@@ -409,7 +408,53 @@ class StageLaunchRecoveryTest(unittest.TestCase):
             )
             context_path = spec.working_directory / ".herdr-flow/launch-context.json"
             digest_path = spec.working_directory / ".herdr-flow/launch-context.sha256"
-            fake = StrictFakeCore([_hello()])
+            terminal = _terminal()
+            terminal.update(
+                {
+                    "name": spec.terminal_name,
+                    "template": spec.stage.template,
+                    "parent": spec.parent_terminal,
+                    "labels": dict(spec.terminal_labels),
+                    "argv": [spec.stage.template, spec.first_message()],
+                    "cwd": str(spec.working_directory),
+                }
+            )
+            fake = StrictFakeCore(
+                [
+                    _hello(),
+                    ScriptedCall(
+                        method="templates.list",
+                        params={},
+                        result={
+                            "templates": [
+                                {
+                                    "name": spec.stage.template,
+                                    "description": "Implement one approved change",
+                                    "command": "herdr-flow agent launch --role developer",
+                                }
+                            ]
+                        },
+                    ),
+                    ScriptedCall(
+                        method="terminal.run",
+                        params={
+                            "argv": [spec.stage.template, spec.first_message()],
+                            "cwd": str(spec.working_directory),
+                            "env": {
+                                "HERDR_FLOW_LAUNCH_CONTEXT": str(context_path),
+                                "HERDR_FLOW_LAUNCH_CONTEXT_DIGEST_FILE": str(
+                                    digest_path
+                                ),
+                            },
+                            "labels": dict(spec.terminal_labels),
+                            "name": spec.terminal_name,
+                            "parent": spec.parent_terminal,
+                            "wait": False,
+                        },
+                        result=terminal,
+                    ),
+                ]
+            )
 
             with fake.connect() as connection:
                 result = StageExecutor(
@@ -418,16 +463,333 @@ class StageLaunchRecoveryTest(unittest.TestCase):
                     artifacts=ArtifactRegistry.bug(),
                 ).start(spec)
 
-            self.assertEqual(result.disposition, "human_required")
-            self.assertEqual(
-                result.reason_code,
-                "provider_exact_path_enforcement_unavailable",
+            self.assertEqual(result.disposition, "launched")
+            digest = Sha256Digest.parse(
+                digest_path.read_text(encoding="ascii").strip()
             )
-            self.assertFalse(context_path.exists())
-            self.assertFalse(digest_path.exists())
-            self.assertNotIn(
-                str(spec.launch_operation_id),
-                store.inspect("r_example").snapshot.operations,
+            context = ProviderLauncher.load_context(
+                path=context_path, expected_digest=digest
+            )
+            owned_source = (spec.source_roots[0] / "src/task.txt").resolve()
+            self.assertEqual(context.role, "developer")
+            self.assertIn(spec.working_directory.resolve(), context.writable_roots)
+            self.assertIn(owned_source, context.writable_roots)
+            self.assertNotIn(spec.source_roots[0].resolve(), context.writable_roots)
+            fake.assert_consumed()
+
+    def test_committer_launch_reserves_git_effects_for_coordinator(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store, spec = self._store_and_spec(root)
+            executable = root / "provider" / "traecli"
+            executable.parent.mkdir()
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="committer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=(
+                    "Read",
+                    "Bash(git status --short)",
+                    "Bash(git diff)",
+                ),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            facts = captured_runtime_facts(executable)
+            stage = StageDefinition(
+                id="commit",
+                role="committer",
+                template="bug-committer",
+                artifact_schema="commit@1.0",
+                gate="commit",
+                needs=("review", "test"),
+                concurrency_group=None,
+                transitions={},
+            )
+            expectation = replace(
+                spec.expectation,
+                schema_identity="commit@1.0",
+                artifact_type="commit",
+                stage="commit",
+            )
+            projection = replace(
+                WorkspaceSetInspector.project_role(
+                    spec.workspace_guard.baseline,
+                    "committer",
+                    ownership=spec.workspace_guard.ownership,
+                    attempt_root=spec.working_directory,
+                ),
+                capabilities=("inspect_git",),
+                git_pathspec=(),
+            )
+            spec = replace(
+                spec,
+                stage=stage,
+                terminal_name="hf_commit_1",
+                artifact_target=spec.working_directory / "commit.json",
+                artifact_name="commit.json",
+                projection=projection,
+                expectation=expectation,
+                provider_context=StageProviderContext(
+                    profile=profile,
+                    runtime_facts=facts,
+                    certification_key=certification_key(
+                        executable, profile, facts
+                    ),
+                    certification_root=root / "certifications",
+                ),
+            )
+            context_path = (
+                spec.working_directory / ".herdr-flow/launch-context.json"
+            )
+            digest_path = (
+                spec.working_directory / ".herdr-flow/launch-context.sha256"
+            )
+            terminal = _terminal()
+            terminal.update(
+                {
+                    "name": spec.terminal_name,
+                    "template": spec.stage.template,
+                    "parent": spec.parent_terminal,
+                    "labels": dict(spec.terminal_labels),
+                    "argv": [spec.stage.template, spec.first_message()],
+                    "cwd": str(spec.working_directory),
+                }
+            )
+            fake = StrictFakeCore(
+                [
+                    _hello(),
+                    ScriptedCall(
+                        method="templates.list",
+                        params={},
+                        result={
+                            "templates": [
+                                {
+                                    "name": spec.stage.template,
+                                    "description": "Approve one exact commit intent",
+                                    "command": (
+                                        "herdr-flow agent launch --role committer"
+                                    ),
+                                }
+                            ]
+                        },
+                    ),
+                    ScriptedCall(
+                        method="terminal.run",
+                        params={
+                            "argv": [spec.stage.template, spec.first_message()],
+                            "cwd": str(spec.working_directory),
+                            "env": {
+                                "HERDR_FLOW_LAUNCH_CONTEXT": str(context_path),
+                                "HERDR_FLOW_LAUNCH_CONTEXT_DIGEST_FILE": str(
+                                    digest_path
+                                ),
+                            },
+                            "labels": dict(spec.terminal_labels),
+                            "name": spec.terminal_name,
+                            "parent": spec.parent_terminal,
+                            "wait": False,
+                        },
+                        result=terminal,
+                    ),
+                ]
+            )
+
+            with fake.connect() as connection:
+                result = StageExecutor(
+                    store=store,
+                    adapter=HerdrAdapter.open(connection),
+                    artifacts=ArtifactRegistry.bug(),
+                ).start(spec)
+
+            self.assertEqual(result.disposition, "launched")
+            digest = Sha256Digest.parse(
+                digest_path.read_text(encoding="ascii").strip()
+            )
+            context = ProviderLauncher.load_context(
+                path=context_path, expected_digest=digest
+            )
+            self.assertEqual(context.role, "committer")
+            self.assertEqual(context.capabilities, ("inspect_git",))
+            self.assertEqual(
+                context.writable_roots,
+                (spec.working_directory.resolve(),),
+            )
+            self.assertEqual(context.git_pathspec, ())
+            self.assertIsNone(context.commit_message_file)
+            self.assertIsNone(context.git_index_file)
+            plan = ProviderLauncher.build_plan(
+                context, inherited_environment={"PATH": "/usr/bin:/bin"}
+            )
+            self.assertNotIn("Bash(git add -- src/task.txt)", plan.argv)
+            self.assertFalse(
+                any("git commit" in argument for argument in plan.argv)
+            )
+            fake.assert_consumed()
+
+    def test_stage_executor_recovers_prepared_coordinator_git_effect(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store, spec = self._store_and_spec(root)
+            target = spec.workspace_guard.baseline.member(
+                spec.workspace_guard.baseline.target_workspace
+            ).baseline
+            owned = target.root / "src/task.txt"
+            owned.write_bytes(b"coordinator-owned effect\n")
+            candidate = CandidateManifest.capture(
+                target, spec.workspace_guard.ownership
+            )
+            stage = StageDefinition(
+                id="commit",
+                role="committer",
+                template="bug-committer",
+                artifact_schema="commit@1.0",
+                gate="commit",
+                needs=("review", "test"),
+                concurrency_group=None,
+                transitions={},
+            )
+            subject = {
+                "base_commit": target.head,
+                "change_fingerprint": str(candidate.fingerprint),
+            }
+            expectation = replace(
+                spec.expectation,
+                schema_identity="commit@1.0",
+                artifact_type="commit",
+                stage="commit",
+                subject_value=subject,
+                subject_digest=canonical_sha256(subject),
+            )
+            spec = replace(
+                spec,
+                stage=stage,
+                terminal_name="hf_commit_1",
+                artifact_target=spec.working_directory / "commit.json",
+                artifact_name="commit.json",
+                projection=WorkspaceSetInspector.project_role(
+                    spec.workspace_guard.baseline,
+                    "committer",
+                    ownership=spec.workspace_guard.ownership,
+                    attempt_root=spec.working_directory,
+                ),
+                expectation=expectation,
+                subject_fingerprint=expectation.subject_digest,
+            )
+            reference = {
+                "artifact_type": "review",
+                "path": "stages/review/attempts/1/artifacts/review.json",
+                "sha256": "sha256:" + "a" * 64,
+            }
+            approval = artifact_candidate(
+                expectation,
+                outcome="approved",
+                payload={
+                    "base_head": target.head,
+                    "subject": "fix: coordinator-owned exact effect",
+                    "exact_paths": ["src/task.txt"],
+                    "candidate_fingerprint": str(candidate.fingerprint),
+                    "workspace_state": "approved candidate unchanged",
+                    "review_artifact": reference,
+                    "test_artifact": {
+                        **reference,
+                        "artifact_type": "test",
+                    },
+                },
+            )
+            with store.mutate(spec.run_id) as owner:
+                owner.plan_attempt(
+                    spec.stage.id,
+                    spec.attempt_number,
+                    {"fixture": "accepted Commit approval"},
+                    expected_state_seq=owner.snapshot.state_seq,
+                    expected_owner_epoch=owner.snapshot.owner_epoch,
+                )
+                approval_reference = owner.record_candidate(
+                    spec.stage.id,
+                    spec.attempt_number,
+                    "candidate_commit_approval",
+                    approval,
+                    expected_state_seq=owner.snapshot.state_seq,
+                    expected_owner_epoch=owner.snapshot.owner_epoch,
+                )
+                owner.accept_artifact(
+                    approval_reference,
+                    spec.artifact_name,
+                    expected_state_seq=owner.snapshot.state_seq,
+                    expected_owner_epoch=owner.snapshot.owner_epoch,
+                )
+            crashed = StrictFakeCore([_hello()])
+
+            def crash(boundary: str) -> None:
+                if boundary == "after_commit_effect_prepare":
+                    raise InjectedStageCrash(boundary)
+
+            with crashed.connect() as connection:
+                with self.assertRaises(InjectedStageCrash):
+                    StageExecutor(
+                        store=store,
+                        adapter=HerdrAdapter.open(connection),
+                        artifacts=ArtifactRegistry.bug(),
+                        crash_hook=crash,
+                    ).apply_commit_effect(
+                        spec,
+                        candidate=candidate,
+                    )
+            crashed.assert_consumed()
+
+            fake = StrictFakeCore([_hello()])
+
+            with fake.connect() as connection:
+                receipt = StageExecutor(
+                    store=store,
+                    adapter=HerdrAdapter.open(connection),
+                    artifacts=ArtifactRegistry.bug(),
+                ).apply_commit_effect(
+                    spec,
+                    candidate=candidate,
+                )
+
+            self.assertEqual(receipt.parent, target.head)
+            self.assertEqual(receipt.files, ("src/task.txt",))
+            self.assertEqual(receipt.candidate_fingerprint, candidate.fingerprint)
+            self.assertEqual(receipt.provenance, "executed")
+            operation_id = derive_operation_id(
+                operation_id_version="herdr-flow.operation-id@1",
+                run_id=spec.run_id,
+                stage_id=spec.stage.id,
+                attempt_number=spec.attempt_number,
+                action_kind="git_commit",
+                action_ordinal=1,
+                subject_fingerprint=str(candidate.fingerprint),
+                input_digest=str(spec.expectation.input_set_digest),
+            )
+            self.assertEqual(
+                store.inspect(spec.run_id).snapshot.operations[str(operation_id)][
+                    "status"
+                ],
+                "verified",
+            )
+            self.assertEqual(
+                WorkspaceInspector._decode_text(
+                    WorkspaceInspector._git(
+                        target.root,
+                        "diff-tree",
+                        "--no-commit-id",
+                        "--name-only",
+                        "-r",
+                        "HEAD",
+                    )
+                ),
+                "src/task.txt\n",
             )
             fake.assert_consumed()
 

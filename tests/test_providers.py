@@ -242,7 +242,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                 "permission_profile_digest": "sha256:" + "d" * 64,
                 "launcher_digest": "sha256:" + "e" * 64,
                 "template_digest": "sha256:" + "f" * 64,
-                "probe_version": "herdr-flow.provider-probe@2",
+                "probe_version": "herdr-flow.provider-probe@3",
                 "os_name": "linux",
                 "architecture": "x86_64",
                 "local_override_digest": "sha256:" + "9" * 64,

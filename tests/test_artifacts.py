@@ -10,6 +10,49 @@ from herdr_flow.digests import Sha256Digest, canonical_sha256
 
 
 class ArtifactRegistryTest(unittest.TestCase):
+    def test_commit_artifact_is_an_approval_intent_not_a_git_effect_claim(
+        self,
+    ) -> None:
+        registry = ArtifactRegistry.bug()
+        with TemporaryDirectory() as temporary:
+            run_root = Path(temporary)
+            expectation = artifact_expectation(
+                run_root, schema="commit@1.0", artifact_type="commit"
+            )
+            reference = {
+                "artifact_type": "review",
+                "path": "stages/review/attempts/1/artifacts/review.json",
+                "sha256": "sha256:" + "a" * 64,
+            }
+            payload = {
+                "base_head": "b" * 40,
+                "subject": "fix: validate boundary",
+                "exact_paths": ["src/example.py"],
+                "candidate_fingerprint": "fp:1",
+                "workspace_state": "approved candidate unchanged",
+                "review_artifact": reference,
+                "test_artifact": {**reference, "artifact_type": "test"},
+            }
+
+            approved = registry.validate_candidate(
+                artifact_candidate(
+                    expectation, outcome="approved", payload=payload
+                ),
+                expectation=expectation,
+                format_repairs_used=0,
+            )
+            fabricated = registry.validate_candidate(
+                artifact_candidate(
+                    expectation, outcome="committed", payload=payload
+                ),
+                expectation=expectation,
+                format_repairs_used=0,
+            )
+
+            self.assertTrue(approved.accepted, approved.errors)
+            self.assertFalse(fabricated.accepted)
+            self.assertEqual(fabricated.errors[0].code, "artifact_outcome_invalid")
+
     def test_bug_registry_accepts_all_pinned_schema_families(self) -> None:
         registry = ArtifactRegistry.bug()
 
@@ -243,10 +286,9 @@ class ArtifactRegistryTest(unittest.TestCase):
                     "blocked",
                     {
                         **positive["commit@1.0"],
-                        "commit_sha": None,
-                        "parent_sha": None,
-                        "committed_files": [],
-                        "committed_fingerprint": None,
+                        "base_head": None,
+                        "exact_paths": [],
+                        "candidate_fingerprint": None,
                         "review_artifact": None,
                         "test_artifact": None,
                     },
@@ -520,7 +562,7 @@ class ArtifactRegistryTest(unittest.TestCase):
             cases.append(("bug-result@1.0", "bug-result", result))
 
             outcomes = {
-                "commit": "committed",
+                "commit": "approved",
                 "repair-change": "implemented",
                 "feedback-bundle": "repair_required",
                 "bug-result": "succeeded",
@@ -748,14 +790,13 @@ def valid_artifacts(
         (
             "commit@1.0",
             "commit",
-            "committed",
+            "approved",
             {
-                "commit_sha": "b" * 40,
-                "parent_sha": "a" * 40,
+                "base_head": "a" * 40,
                 "subject": "fix: validate boundary",
-                "committed_files": ["src/example.py"],
-                "committed_fingerprint": "fp:1",
-                "workspace_state": "clean",
+                "exact_paths": ["src/example.py"],
+                "candidate_fingerprint": "fp:1",
+                "workspace_state": "approved candidate unchanged",
                 "review_artifact": artifact_ref,
                 "test_artifact": {**artifact_ref, "artifact_type": "test"},
             },

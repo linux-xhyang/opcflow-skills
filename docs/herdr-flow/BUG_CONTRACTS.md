@@ -255,23 +255,28 @@ A flaky test can never silently satisfy the Gate.
 
 ## Commit Artifact
 
-`commit.json` has one of these outcomes:
+`commit.json` is the read-only Committer's approval intent and has one of these outcomes:
 
-- `committed`
+- `approved`
 - `blocked`
 
 Its payload records:
 
-- commit SHA and parent SHA;
-- commit subject;
-- committed files;
-- committed change fingerprint;
-- post-commit workspace state;
+- base HEAD;
+- exact single-line commit subject;
+- exact candidate paths;
+- candidate fingerprint;
+- observed pre-effect workspace state;
 - exact Review and Test Artifact references.
+
+It never claims that a Git effect already happened and contains no guessed
+commit SHA. After acceptance, the Coordinator persists a prepared Git intent
+and the final commit/parent/tree/files/fingerprint in a `GitEffects` receipt.
 
 ### Commit Gate
 
-`committed` produces `run_succeeded` only when all of the following hold:
+`approved` produces `run_succeeded` only after the Coordinator-owned Git effect
+has completed and all of the following hold:
 
 - the commit object exists and is the current HEAD;
 - its parent, files, and fingerprint match the approved candidate;

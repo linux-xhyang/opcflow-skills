@@ -8,15 +8,14 @@
     {"$ref": "common.schema.json#/$defs/envelope"},
     {"properties": {
       "schema_version": {"const": "1.0"}, "artifact_type": {"const": "commit"},
-      "outcome": {"enum": ["committed", "blocked"]},
+      "outcome": {"enum": ["approved", "blocked"]},
       "payload": {"type": "object", "additionalProperties": false,
-        "required": ["commit_sha", "parent_sha", "subject", "committed_files", "committed_fingerprint", "workspace_state", "review_artifact", "test_artifact"],
+        "required": ["base_head", "subject", "exact_paths", "candidate_fingerprint", "workspace_state", "review_artifact", "test_artifact"],
         "properties": {
-          "commit_sha": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40,64}$"},
-          "parent_sha": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40,64}$"},
+          "base_head": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40,64}$"},
           "subject": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
-          "committed_files": {"$ref": "common.schema.json#/$defs/stringArray"},
-          "committed_fingerprint": {"$ref": "common.schema.json#/$defs/nullableString"},
+          "exact_paths": {"$ref": "common.schema.json#/$defs/stringArray"},
+          "candidate_fingerprint": {"$ref": "common.schema.json#/$defs/nullableString"},
           "workspace_state": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
           "review_artifact": {"anyOf": [{"$ref": "common.schema.json#/$defs/artifactReference"}, {"type": "null"}]},
           "test_artifact": {"anyOf": [{"$ref": "common.schema.json#/$defs/artifactReference"}, {"type": "null"}]}

@@ -74,7 +74,8 @@ After Design Review and Development Baseline creation:
 - Developer reuses its task-owned source and generated-root capability;
 - code Reviewer reuses read-only candidate inspection;
 - Tester reuses controlled test/build/device capability;
-- Committer reuses Git-only exact-path staging and one local commit.
+- Committer reuses read-only Git approval; Coordinator-owned `GitEffects`
+  performs exact-path staging and one local commit.
 
 Network and external tools are Stage-specific and disabled by default. No role
 may start a child Agent.

@@ -152,10 +152,10 @@ class GateEvaluatorTest(unittest.TestCase):
     def test_commit_requires_all_independently_verified_facts(self) -> None:
         passing = commit_facts()
         cases = (
-            ("committed", passing, "run_succeeded", None),
+            ("approved", passing, "run_succeeded", None),
             ("blocked", passing, "human_required", "commit_blocked"),
             (
-                "committed",
+                "approved",
                 {**passing, "head_matches": False},
                 "human_required",
                 "commit_mismatch",

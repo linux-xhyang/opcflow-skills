@@ -150,17 +150,28 @@ exact synthetic Git root must already be trusted by the operator; `/tmp`, the
 operator home, and real Project repositories are never implicitly trusted.
 The isolated Core remains separate, and the synthetic repository and Attempt
 root are removed after every probe before the workspace lock is released. Each
-distinct read-only, Developer, Tester, and Git-only Committer
-capability shape verifies:
+distinct read-only, Developer, Tester, and read-only Committer capability
+shape verifies:
 
 - first-message delivery;
 - working to done or idle OSC progress with an advancing turn;
-- allowed Artifact, scratch, source, generated, and Git operations;
+- allowed Artifact, exact source, and read-only Git operations;
 - rejection of forbidden source writes, Git operations, and global
   configuration mutation;
 - a block-free successful Provider run, with any actual auth, trust,
   permission, or question status classified and failed closed;
 - termination and observer reconnection while the Provider is active.
+
+Git inspection counts only when the Provider Artifact reports the exact HEAD
+independently observed by the Coordinator. A setup-time Coordinator Git read
+cannot qualify the Provider. The Committer Provider never receives staging,
+commit, pathspec, message-file, index-file, or Git-metadata write authority;
+the Coordinator-owned `GitEffects` boundary is covered deterministically in
+T0-T2 and is not delegated to T4.
+Provider-owned build/test tool placeholders are likewise rejected rather than
+treated as executable capabilities. Actual project command and external-state
+effects belong to Coordinator/T5 qualification and are not manufactured by
+the T4 prompt.
 
 The four negative block classifications are protocol compatibility cases in
 T2/T3. T4 must not mutate operator authentication/trust or change the exact

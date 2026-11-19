@@ -25,10 +25,10 @@ are the only unit of delegation and concurrency.
 | Role | Read source | Modify source | Execute | Local commit | Artifact |
 | --- | --- | --- | --- | --- | --- |
 | Bug Analyzer | Yes | No | Read-only diagnosis and evidence collection | No | `analysis.json` |
-| Developer | Yes | Task-scoped implementation and tests | Build, test, diagnose | No | `change.json` |
+| Developer | Yes | Task-scoped implementation and tests | No command effect | No | `change.json` |
 | Reviewer | Yes | No | Read-only inspection | No | `review.json` |
-| Tester | Yes | No | Required tests and one policy-approved rerun | No | `test.json` |
-| Committer | Yes | No | Git inspection, allowed staging, one commit | One local commit | `commit.json` |
+| Tester | Yes | No | Read-only inspection of Coordinator test receipts | No | `test.json` |
+| Committer | Yes | No | Read-only Git and approval inspection | No | `commit.json` |
 
 ### Bug Analyzer
 
@@ -38,9 +38,10 @@ cannot implement a fix, commit, change global tooling, or expand the task.
 
 ### Developer
 
-The Developer may edit only task-owned implementation and test files. It may
-run the builds, tests, and diagnostics needed to produce a Change Artifact. It
-cannot create a commit, push, alter Workflow configuration, or delegate.
+The Developer may edit only task-owned implementation and test files. It
+cannot run shell, build, test, or diagnostic commands, create a commit, push,
+alter Workflow configuration, or delegate. Command effects and receipts are
+Coordinator-owned.
 
 ### Reviewer
 
@@ -50,16 +51,17 @@ Artifact and referenced evidence.
 
 ### Tester
 
-The Tester executes the commands required by the Run and classifies failures.
-It may write only its Attempt output plus explicitly configured scratch and
-cache roots. It cannot repair implementation code or commit.
+The Tester classifies immutable Coordinator-produced command, TaskManager,
+device, evidence, and teardown receipts. It cannot execute commands, acquire
+leases, mutate external state, repair implementation code, or commit.
 
 ### Committer
 
-The Committer verifies the already-approved candidate, stages only the
-allowlisted task-owned paths, and creates one local commit. It cannot edit
-source, repair findings, amend or reset history, switch branches, push, merge,
-or open a pull request.
+The Committer verifies the already-approved candidate and emits an exact
+`approved` or `blocked` Commit Artifact. It cannot edit source, stage, commit,
+or write Git metadata. After an `approved` Artifact is accepted, the
+Coordinator alone prepares, executes, verifies, or recovers the exact-path
+local commit through `GitEffects`.
 
 ## Template and provider separation
 
@@ -136,7 +138,7 @@ the operator's `TERM=dumb`. This terminal identity is part of the launcher
 digest and keeps TRAE's native OSC 7501 readiness/status reports enabled; it
 does not widen filesystem, tool, approval, or credential access.
 
-The inspected TRAE CLI 0.216.0-alpha.3 build exposes `--no-daemon` and contains
+The inspected TRAE CLI 0.216.0-alpha.6 build exposes `--no-daemon` and contains
 native OSC 7501 Herdr status reporting. A real compatibility probe is still
 required before the exact executable/profile pair is certified.
 
@@ -157,18 +159,21 @@ cannot advance an automated Stage.
 Read-only-source roles use the Stage Attempt directory as their writable Agent
 root. The repository is supplied as read-only input.
 
-- Analyzer and Reviewer receive only the Attempt output root.
-- Tester also receives explicit scratch and cache roots.
-- Developer receives the caller-provided repository as its task-scoped writable
-  root plus a stable Developer outbox parent. Each semantic Attempt receives a
-  distinct candidate target beneath that outbox; accepted candidates and
-  Artifacts are copied into Coordinator-owned immutable storage outside the
-  reusable Agent write root.
-- Committer receives a Git-only capability profile with file-edit tools denied.
-  Stage and commit permissions must be literal separator-protected path/file
-  commands derived from the frozen task pathspec; wildcard or shell-control
-  patterns are rejected. The commands use an Attempt-local prepared
-  `GIT_INDEX_FILE`, so caller-staged state cannot enter the Committer index.
+- Analyzer, Reviewer, and Tester receive only the Attempt output root.
+- Developer receives only the Attempt root and exact task-owned source paths;
+  the repository root, generated roots, scratch/cache roots, and command
+  effects remain unavailable. Accepted candidates and Artifacts are copied
+  into Coordinator-owned immutable storage outside the reusable Agent write
+  root.
+- Committer receives a read-only Git-inspection profile with file-edit, stage,
+  commit, and Git-metadata writes denied. Its source root remains read-only and
+  only the Attempt root is writable. Frozen pathspec, message bytes, prepared
+  intent, staging, commit, receipt, and recovery remain Coordinator-owned and
+  never enter the Provider execution context.
+- Virtual `Herdr(run_allowlisted)` and `Herdr(run_controlled_tests)` tool names
+  are rejected because TRAE accepts only `Bash(pattern)` CLI overrides and
+  those overrides are not an exclusive command allowlist. Build, test,
+  TaskManager, and device effects and receipts remain Coordinator-owned.
 
 The Provider executable and the certification root are outside every
 Agent-controlled writable, generated, scratch, and cache root. A resolved

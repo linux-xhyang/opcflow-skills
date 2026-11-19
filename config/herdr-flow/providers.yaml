@@ -17,7 +17,7 @@ roles:
     model: GPT-5.6-Sol
     launch_profile: embedded-herdr
     permission_profile: developer-controlled
-    capabilities: [read_source, write_exact_paths, run_allowlisted]
+    capabilities: [read_source, write_exact_paths]
   reviewer:
     provider: traex
     model: GPT-5.6-Sol
@@ -29,56 +29,51 @@ roles:
     model: GPT-5.6-Sol
     launch_profile: embedded-herdr
     permission_profile: tester-controlled
-    capabilities: [read_source, run_controlled_tests]
+    capabilities: [read_source]
   committer:
     provider: traex
     model: GPT-5.6-Sol
     launch_profile: embedded-herdr
     permission_profile: committer-controlled
-    capabilities: [inspect_git, stage_exact_paths, commit_once]
+    capabilities: [inspect_git]
 permission_profiles:
   analyzer-read-only:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
     allowed_tools: [Read, Grep, Glob]
-    disallowed_tools: [Write, Edit, Agent, Task]
+    disallowed_tools: [Write, Edit, Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true
   developer-controlled:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
-    allowed_tools: [Read, Write, Edit, Herdr(run_allowlisted)]
-    disallowed_tools: [Agent, Task]
+    allowed_tools: [Read, Write, Edit]
+    disallowed_tools: [Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true
   reviewer-read-only:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
-    allowed_tools: [Read, Grep, Glob, Bash(git diff), Bash(git status --short)]
-    disallowed_tools: [Write, Edit, Agent, Task]
+    allowed_tools: [Read, Grep, Glob]
+    disallowed_tools: [Write, Edit, Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true
   tester-controlled:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
-    allowed_tools: [Read, Herdr(run_controlled_tests)]
-    disallowed_tools: [Write, Edit, Agent, Task]
+    allowed_tools: [Read]
+    disallowed_tools: [Write, Edit, Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true
   committer-controlled:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
-    allowed_tools:
-      - Read
-      - Bash(git status --short)
-      - Bash(git diff --cached)
-      - Herdr(stage_exact_paths)
-      - Herdr(commit_once)
-    disallowed_tools: [Write, Edit, Agent, Task]
+    allowed_tools: [Read]
+    disallowed_tools: [Write, Edit, Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true

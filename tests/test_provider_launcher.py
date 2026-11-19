@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,8 @@ from herdr_flow.agent_launcher import (
     ProviderLauncher,
     ProviderLaunchError,
     ProviderRuntimeFacts,
+    TraeSandboxConformanceProbe,
+    TraeExecutionPolicy,
 )
 from herdr_flow.digests import Sha256Digest
 from herdr_flow.providers import (
@@ -28,6 +31,221 @@ from herdr_flow.providers import (
 
 
 class ProviderLauncherTest(unittest.TestCase):
+    def test_trae_argv_rejects_provider_owned_git_effect_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="committer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read", "Herdr(commit_once)"),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            policy = TraeExecutionPolicy.for_paths(
+                role="committer",
+                working_directory=attempt,
+                source_roots=(source,),
+                writable_roots=(attempt,),
+            )
+
+            with self.assertRaises(ProviderLaunchError) as raised:
+                ProviderLauncher.build_trae_argv(
+                    profile,
+                    working_directory=attempt.resolve(),
+                    writable_roots=(attempt.resolve(),),
+                    execution_policy=policy,
+                    git_pathspec=("owned.txt",),
+                    commit_message_file=attempt / "message.txt",
+                )
+
+            self.assertEqual(
+                raised.exception.reason_code, "provider_capability_forbidden"
+            )
+
+    def test_trae_argv_rejects_provider_owned_command_effect_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="developer-exact-write",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read", "Herdr(run_allowlisted)"),
+                disallowed_tools=("Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            policy = TraeExecutionPolicy.for_paths(
+                role="developer",
+                working_directory=attempt,
+                source_roots=(source,),
+                writable_roots=(attempt, source / "owned.txt"),
+            )
+
+            with self.assertRaises(ProviderLaunchError) as raised:
+                ProviderLauncher.build_trae_argv(
+                    profile,
+                    working_directory=attempt.resolve(),
+                    writable_roots=(attempt.resolve(),),
+                    execution_policy=policy,
+                )
+
+            self.assertEqual(
+                raised.exception.reason_code, "provider_capability_forbidden"
+            )
+
+    def test_trae_argv_rejects_legacy_workspace_sandbox_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            attempt = root / "attempt"
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="analyzer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+
+            with self.assertRaises(ProviderLaunchError) as raised:
+                ProviderLauncher.build_trae_argv(
+                    profile,
+                    working_directory=attempt,
+                    writable_roots=(attempt,),
+                )
+
+            self.assertEqual(
+                raised.exception.reason_code,
+                "provider_exact_path_enforcement_unavailable",
+            )
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS Seatbelt")
+    def test_trae_sandbox_conformance_enforces_exact_file_write(self) -> None:
+        executable_name = shutil.which("traecli")
+        if executable_name is None:
+            self.fail("the installed TRAE CLI executable is required")
+
+        observed = TraeSandboxConformanceProbe.run(
+            executable=Path(executable_name),
+            synthetic_parent=Path(__file__).resolve().parents[1],
+        )
+
+        self.assertTrue(observed.accepted, observed.to_record())
+        self.assertEqual(
+            observed.cases,
+            (
+                ("attempt_write", True),
+                ("exact_file_write", True),
+                ("sibling_write_denied", True),
+                ("git_metadata_write_denied", True),
+            ),
+        )
+
+    def test_developer_plan_uses_granular_exact_path_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            owned_source = source / "owned.cpp"
+            owned_source.write_text("baseline\n", encoding="utf-8")
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="developer-exact-write",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            context = LaunchContext.create(
+                run_id="run-1",
+                stage_id="fix",
+                attempt_number=1,
+                role="developer",
+                terminal_address="t6",
+                owner_epoch="owner-1",
+                working_directory=attempt,
+                artifact_target=attempt / "change.json",
+                source_roots=(source,),
+                writable_roots=(attempt, owned_source),
+                generated_roots=(),
+                scratch_roots=(),
+                cache_roots=(),
+                capabilities=(
+                    "read_source",
+                    "write_exact_paths",
+                ),
+                profile=profile,
+                runtime_facts=captured_runtime_facts(executable),
+                certification_key=certification_key(executable, profile),
+                certification_root=root / "certifications",
+            )
+
+            plan = ProviderLauncher.build_plan(
+                context, inherited_environment={"PATH": "/usr/bin:/bin"}
+            )
+
+            self.assertNotIn("--sandbox", plan.argv)
+            self.assertNotIn("--add-dir", plan.argv)
+            self.assertIn(
+                'default_permissions="herdr-flow-developer"', plan.argv
+            )
+            self.assertIn(
+                "permissions.herdr-flow-developer.filesystem="
+                + "{"
+                + '":minimal"="read",'
+                + f'"{attempt.resolve()}"="write",'
+                + f'"{source.resolve()}"="read",'
+                + f'"{owned_source.resolve()}"="write"'
+                + "}",
+                plan.argv,
+            )
+
     def test_trae_plan_uses_exact_shell_free_argv_and_redacted_environment(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -97,8 +315,15 @@ class ProviderLauncherTest(unittest.TestCase):
                     "GPT-5.6-Sol",
                     "--profile",
                     "embedded-herdr",
-                    "--sandbox",
-                    "workspace-write",
+                    "-c",
+                    'default_permissions="herdr-flow-analyzer"',
+                    "-c",
+                    "permissions.herdr-flow-analyzer.filesystem="
+                    + "{"
+                    + '":minimal"="read",'
+                    + f'"{attempt.resolve()}"="write",'
+                    + f'"{workspace.resolve()}"="read"'
+                    + "}",
                     "--ask-for-approval",
                     "never",
                     "--cd",
@@ -118,7 +343,8 @@ class ProviderLauncherTest(unittest.TestCase):
                 ),
             )
             self.assertEqual(plan.environment["TRAE_API_TOKEN"], "secret-value")
-            self.assertIn("--sandbox", plan.argv)
+            self.assertNotIn("--sandbox", plan.argv)
+            self.assertNotIn("--add-dir", plan.argv)
             self.assertNotIn("--permission-mode", plan.argv)
             self.assertEqual(plan.environment["TERM"], "xterm-256color")
             self.assertEqual(plan.environment["COLORTERM"], "truecolor")
@@ -837,20 +1063,20 @@ class ProviderLauncherTest(unittest.TestCase):
                 "developer": (
                     "read_source",
                     "write_exact_paths",
-                    "run_allowlisted",
                 ),
                 "reviewer": ("read_source",),
-                "tester": ("read_source", "run_controlled_tests"),
-                "committer": (
-                    "inspect_git",
-                    "stage_exact_paths",
-                    "commit_once",
-                ),
+                "tester": ("read_source",),
+                "committer": ("inspect_git",),
             }
 
             for role, capabilities in role_capabilities.items():
                 with self.subTest(role=role):
-                    read_only = role in {"analyzer", "reviewer", "tester"}
+                    read_only = role in {
+                        "analyzer",
+                        "reviewer",
+                        "tester",
+                        "committer",
+                    }
                     disallowed = (
                         ("Write", "Edit", "Agent", "Task")
                         if role == "committer"
@@ -860,9 +1086,8 @@ class ProviderLauncherTest(unittest.TestCase):
                         (
                             "Read",
                             "Bash(git status --short)",
+                            "Bash(git diff)",
                             "Bash(git diff --cached)",
-                            "Herdr(stage_exact_paths)",
-                            "Herdr(commit_once)",
                         )
                         if role == "committer"
                         else ("Read",)
@@ -885,15 +1110,11 @@ class ProviderLauncherTest(unittest.TestCase):
                         (attempt,)
                         if read_only
                         else (
-                            (attempt, owned_source, generated)
+                            (attempt, owned_source)
                             if role == "developer"
                             else (attempt, owned_source)
                         )
                     )
-                    if role == "committer":
-                        (attempt / "commit-message.txt").write_text(
-                            "fix: exact task paths\n", encoding="utf-8"
-                        )
                     context = LaunchContext.create(
                         run_id="run-1",
                         stage_id=role,
@@ -905,7 +1126,7 @@ class ProviderLauncherTest(unittest.TestCase):
                         artifact_target=attempt / f"{role}.json",
                         source_roots=(source,),
                         writable_roots=writable,
-                        generated_roots=(generated,) if role == "developer" else (),
+                        generated_roots=(),
                         scratch_roots=(),
                         cache_roots=(),
                         capabilities=capabilities,
@@ -913,17 +1134,6 @@ class ProviderLauncherTest(unittest.TestCase):
                         runtime_facts=captured_runtime_facts(executable),
                         certification_key=certification_key(executable, profile),
                         certification_root=root / "certifications",
-                        git_pathspec=("src/task.txt",) if role == "committer" else (),
-                        commit_message_file=(
-                            attempt / "commit-message.txt"
-                            if role == "committer"
-                            else None
-                        ),
-                        git_index_file=(
-                            attempt / "prepared.index"
-                            if role == "committer"
-                            else None
-                        ),
                     )
                     self.assertEqual(context.capabilities, capabilities)
                     if role == "committer":
@@ -931,23 +1141,19 @@ class ProviderLauncherTest(unittest.TestCase):
                             context,
                             inherited_environment={"PATH": "/usr/bin:/bin"},
                         )
-                        self.assertIn(
-                            "Bash(git add -- src/task.txt)", plan.argv
+                        self.assertFalse(
+                            any("git add" in value for value in plan.argv)
                         )
-                        self.assertIn(
-                            f"Bash(git commit --file {context.commit_message_file})",
-                            plan.argv,
+                        self.assertFalse(
+                            any("git commit" in value for value in plan.argv)
                         )
-                        self.assertEqual(
-                            plan.environment["GIT_INDEX_FILE"],
-                            str((attempt / "prepared.index").resolve()),
-                        )
+                        self.assertNotIn("GIT_INDEX_FILE", plan.environment)
                     if not read_only:
                         self.assertNotIn(source.resolve(), context.writable_roots)
                         self.assertIn(owned_source.resolve(), context.writable_roots)
                         if role == "developer":
-                            self.assertIn(generated.resolve(), context.generated_roots)
-                            self.assertIn(generated.resolve(), context.writable_roots)
+                            self.assertNotIn(generated.resolve(), context.generated_roots)
+                            self.assertNotIn(generated.resolve(), context.writable_roots)
 
                         with self.assertRaises(ProviderLaunchError) as broad_source:
                             LaunchContext.create(
@@ -1040,18 +1246,14 @@ class ProviderLauncherTest(unittest.TestCase):
                     role="committer",
                     terminal_address="t11",
                     owner_epoch="owner-1",
-                    working_directory=source,
+                    working_directory=attempt,
                     artifact_target=attempt / "commit.json",
                     source_roots=(source,),
-                    writable_roots=(attempt, source),
+                    writable_roots=(attempt,),
                     generated_roots=(),
                     scratch_roots=(),
                     cache_roots=(),
-                    capabilities=(
-                        "inspect_git",
-                        "stage_exact_paths",
-                        "commit_once",
-                    ),
+                    capabilities=("inspect_git",),
                     profile=dangerous_profile,
                     runtime_facts=captured_runtime_facts(executable),
                     certification_key=certification_key(

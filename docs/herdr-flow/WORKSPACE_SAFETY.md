@@ -207,8 +207,9 @@ use it.
   becomes Artifact truth or commit scope.
 - Provider caches and temporary files are redirected to explicit Run-local or
   machine-local scratch roots.
-- Developer and Tester may write only their declared generated roots while
-  executing approved commands.
+- Coordinator command effects may write only their declared generated roots;
+  Developer and Tester Providers receive no command or generated-root write
+  authority.
 - A generated output is excluded from the candidate and commit even when it is
   located under `target`.
 - Promoting generated output to committed source requires explicit task
@@ -234,8 +235,8 @@ and digests are recorded in provenance.
 ### Developer
 
 The Developer receives write access only to task-owned target paths and
-declared generated roots. It receives the accepted Analysis Artifact and
-approved command allowlists. It cannot write either support workspace.
+declared generated roots. It receives the accepted Analysis Artifact but no
+shell/build/test command effect. It cannot write either support workspace.
 
 ### Reviewer
 
@@ -245,10 +246,10 @@ its Attempt root.
 
 ### Tester
 
-The Tester receives read-only source inputs, declared target generated roots,
-Run scratch and cache roots, selected test-provider entry points, and all
-applicable test instructions. Test-provider execution is controlled capability,
-not repository write permission.
+The Tester receives read-only source inputs, selected test-provider entry
+points, applicable test instructions, and immutable Coordinator effect
+receipts. Test-provider execution is a Coordinator-controlled capability, not
+Provider command or repository write permission.
 
 Device or external-environment setup must use the provider's managed lease and
 preparation protocol when one exists. Every temporary mutation requires a
@@ -259,10 +260,11 @@ unverified or failed.
 
 ### Committer
 
-The Committer receives Git inspection and exact-path staging capability only.
-It cannot edit files. It stages exactly the approved task-owned pathspec and
-creates at most one local commit after independently verifying Review and Test
-approval for the same candidate fingerprint.
+The Committer Provider receives read-only Git inspection only. It cannot edit
+files, stage, commit, or write Git metadata. It emits an exact approval intent
+after independently verifying Review and Test approval for the same candidate
+fingerprint. The Coordinator then stages exactly the approved task-owned
+pathspec and creates at most one local commit through durable `GitEffects`.
 
 ## Candidate fingerprint
 
@@ -322,9 +324,10 @@ Immediately before Commit, the Coordinator verifies:
 - no caller-owned or support-workspace change would enter the commit;
 - all required external-state teardown checks passed.
 
-Committer stages an exact, separator-protected pathspec. It then verifies the
-staged-tree fingerprint before creating the commit and verifies the resulting
-commit tree, parent, and file set afterward. A mismatch produces
+The Coordinator stages an exact, separator-protected pathspec after accepting
+the Committer approval Artifact. It verifies the staged-tree fingerprint before
+creating the commit and verifies the resulting commit tree, parent, and file
+set afterward. A mismatch produces
 `human_required`; it never triggers an amend or corrective reset.
 
 ## Violation policy

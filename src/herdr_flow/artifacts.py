@@ -175,7 +175,7 @@ class ArtifactRegistry:
                 _Schema(
                     "commit@1.0",
                     "commit",
-                    frozenset({"committed", "blocked"}),
+                    frozenset({"approved", "blocked"}),
                     _validate_commit,
                 ),
                 _Schema(
@@ -620,11 +620,10 @@ def _validate_commit(value: Any, run_root: Path, outcome: str) -> None:
     _exact(
         payload,
         {
-            "commit_sha",
-            "parent_sha",
+            "base_head",
             "subject",
-            "committed_files",
-            "committed_fingerprint",
+            "exact_paths",
+            "candidate_fingerprint",
             "workspace_state",
             "review_artifact",
             "test_artifact",
@@ -633,22 +632,24 @@ def _validate_commit(value: Any, run_root: Path, outcome: str) -> None:
     )
     _string(payload["subject"], "$.payload.subject")
     _string(payload["workspace_state"], "$.payload.workspace_state")
-    for field in ("commit_sha", "parent_sha", "committed_fingerprint"):
+    for field in ("base_head", "candidate_fingerprint"):
         if outcome == "blocked":
             _nullable_string(payload[field], f"$.payload.{field}")
         else:
             _string(payload[field], f"$.payload.{field}")
-    for field in ("commit_sha", "parent_sha"):
-        if payload[field] is not None and _GIT_SHA.fullmatch(payload[field]) is None:
-            _invalid(
-                "artifact_payload_invalid",
-                f"$.payload.{field}",
-                f"{field} must be a lowercase Git object ID",
-            )
+    if (
+        payload["base_head"] is not None
+        and _GIT_SHA.fullmatch(payload["base_head"]) is None
+    ):
+        _invalid(
+            "artifact_payload_invalid",
+            "$.payload.base_head",
+            "base_head must be a lowercase Git object ID",
+        )
     _string_list(
-        payload["committed_files"],
-        "$.payload.committed_files",
-        nonempty=outcome == "committed",
+        payload["exact_paths"],
+        "$.payload.exact_paths",
+        nonempty=outcome == "approved",
     )
     for field in ("review_artifact", "test_artifact"):
         if outcome == "blocked" and payload[field] is None:

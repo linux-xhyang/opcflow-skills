@@ -86,26 +86,20 @@ ROLE_POLICIES: Mapping[str, RolePolicy] = {
     "developer": RolePolicy(
         True,
         frozenset({"instruction"}),
-        ("read_source", "write_exact_paths", "run_allowlisted"),
+        ("read_source", "write_exact_paths"),
         writes_owned_paths=True,
-        writes_generated_roots=True,
-        allowlist_key="build",
     ),
     "reviewer": RolePolicy(False, frozenset({"instruction"}), ("read_source",)),
     "tester": RolePolicy(
         False,
         frozenset({"instruction", "test_entry"}),
-        ("read_source", "run_controlled_tests"),
-        writes_generated_roots=True,
-        receives_test_local_roots=True,
-        allowlist_key="test",
+        ("read_source",),
         teardown_required=True,
     ),
     "committer": RolePolicy(
         True,
         frozenset(),
-        ("inspect_git", "stage_exact_paths", "commit_once"),
-        receives_git_pathspec=True,
+        ("inspect_git",),
     ),
 }
 
