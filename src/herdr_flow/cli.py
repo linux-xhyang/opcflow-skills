@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import os
 import secrets
+import shutil
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -42,6 +43,10 @@ from .runtime import (
     ImmediateCoordinatorExit,
     StopController,
 )
+from .provider_qualification_catalog import (
+    qualify_configured_trae_profiles,
+    qualification_doctor_payload,
+)
 
 
 def _sha256_digest_argument(value: str) -> str:
@@ -71,6 +76,13 @@ def _parser() -> argparse.ArgumentParser:
     providers.add_argument("--launch-context-digest", help=argparse.SUPPRESS)
     providers.add_argument("--provider")
     providers.add_argument("--profile")
+    providers.add_argument("--qualify", action="store_true")
+    providers.add_argument("--portable-root", type=Path, help=argparse.SUPPRESS)
+    providers.add_argument("--local-root", type=Path, help=argparse.SUPPRESS)
+    providers.add_argument("--template-root", type=Path, help=argparse.SUPPRESS)
+    providers.add_argument("--certification-root", type=Path, help=argparse.SUPPRESS)
+    providers.add_argument("--hc", type=Path, help=argparse.SUPPRESS)
+    providers.add_argument("--trae-home", type=Path, help=argparse.SUPPRESS)
     providers.add_argument("--json", action="store_true")
     agent = commands.add_parser("agent")
     agent_commands = agent.add_subparsers(dest="agent_command")
@@ -793,6 +805,64 @@ def _main(argv: Sequence[str] | None = None) -> int:
                 "reason_code": "provider_filter_invalid",
             }
             exit_code = ExitCode.READINESS
+        elif arguments.qualify:
+            if (
+                arguments.launch_context is not None
+                or arguments.launch_context_digest is not None
+            ):
+                parser.error("doctor providers --qualify cannot use launch-context flags")
+            try:
+                release_root = _qualification_release_root()
+                portable_root = (
+                    arguments.portable_root
+                    or release_root / "config" / "herdr-flow"
+                )
+                local_root = arguments.local_root or _user_root(
+                    "XDG_CONFIG_HOME", ".config"
+                ) / "herdr-flow"
+                template_root = (
+                    arguments.template_root
+                    or release_root / "config" / "herdr-core" / "templates"
+                )
+                certification_root = (
+                    arguments.certification_root
+                    or _user_root("XDG_STATE_HOME", ".local/state")
+                    / "herdr-flow"
+                    / "certifications"
+                )
+                hc_value = arguments.hc or shutil.which("hc")
+                if hc_value is None:
+                    raise FileNotFoundError("Herdr Core executable is unavailable")
+                results = qualify_configured_trae_profiles(
+                    portable_root=portable_root,
+                    local_root=local_root,
+                    template_root=template_root,
+                    certification_root=certification_root,
+                    hc_executable=Path(hc_value),
+                    trae_home=(
+                        arguments.trae_home
+                        or Path(os.environ.get("TRAE_HOME", Path.home() / ".trae"))
+                    ),
+                    provider_filter=arguments.provider,
+                    permission_profile_filter=arguments.profile,
+                )
+                payload = qualification_doctor_payload(results)
+                exit_code = (
+                    ExitCode.SUCCESS
+                    if payload["status"] == "ready"
+                    else ExitCode.READINESS
+                )
+            except Exception as exc:
+                payload = {
+                    "schema": "herdr-flow.provider-qualification-catalog@1",
+                    "status": "not_ready",
+                    "reason_code": getattr(
+                        exc, "reason_code", "provider_qualification_unavailable"
+                    ),
+                    "profiles": [],
+                    "counts": {"total": 0, "passed": 0, "failed": 0},
+                }
+                exit_code = ExitCode.READINESS
         elif arguments.launch_context is None or arguments.launch_context_digest is None:
             payload = {
                 "schema": "herdr-flow.doctor.providers@1",
@@ -850,6 +920,21 @@ def _main(argv: Sequence[str] | None = None) -> int:
         return int(exit_code)
 
     parser.error("a supported command is required")
+
+
+def _qualification_release_root() -> Path:
+    installed = Path(sys.executable).resolve().parents[2]
+    if (installed / "config" / "herdr-flow" / "providers.yaml").is_file():
+        return installed
+    checkout = Path(__file__).resolve().parents[2]
+    if (checkout / "config" / "herdr-flow" / "providers.yaml").is_file():
+        return checkout
+    raise FileNotFoundError("portable Provider configuration is unavailable")
+
+
+def _user_root(environment_name: str, fallback: str) -> Path:
+    value = os.environ.get(environment_name)
+    return Path(value) if value else Path.home() / fallback
 
 
 def main(argv: Sequence[str] | None = None) -> int:

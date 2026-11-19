@@ -285,19 +285,22 @@ and invalidation rules in the
 [Coordinator Verification and Acceptance Contract](TEST_ACCEPTANCE.md).
 
 ```text
-herdr-flow doctor providers [--provider <name>] [--profile <name>]
+herdr-flow doctor providers --qualify [--provider <name>] [--profile <name>]
 ```
 
-The command probes exact executable path, version, and launch-profile tuples in
-an isolated session. It verifies first-message delivery, status/turn reporting,
-capabilities, Artifact roots, auth/question detection, termination, and
-observer reconnection.
+`--qualify` is the explicit real-Provider/network boundary. It probes exact
+executable path, version, launch-profile, and permission-profile tuples in an
+isolated session. It verifies first-message delivery, status/turn reporting,
+capabilities, Artifact roots, auth/trust/permission/question detection,
+termination, and observer reconnection. Every attempt publishes an immutable
+pass or fail record; the command never converts an unavailable live probe into
+scripted evidence.
 
-Before portable Provider configuration is installed, a public invocation with
-no resolved tuple returns `provider_context_required` with readiness exit 10.
-It does not fail argument parsing or disclose paths. The Coordinator's internal
-Run-bound call supplies a canonical launch context and its digest; those
-transport arguments are intentionally not part of the public CLI contract.
+Without `--qualify`, a public invocation with no Run-bound tuple returns
+`provider_context_required` with readiness exit 10. It does not fail argument
+parsing or disclose paths. The Coordinator's internal Run-bound call supplies a
+canonical launch context and its digest; those transport arguments are
+intentionally not part of the public CLI contract.
 
 Successful results are cached under the local `herdr-flow` state root and are
 invalidated by executable path, binary version, profile digest, or probe-version

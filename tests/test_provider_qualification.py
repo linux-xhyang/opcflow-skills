@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import tempfile
+import unittest
+
+from herdr_flow.digests import Sha256Digest
+from herdr_flow.provider_qualification import (
+    ProviderProbeObservation,
+    ProviderQualificationRequest,
+    ProviderQualificationRunner,
+    ScriptedProviderProbeAdapter,
+)
+from herdr_flow.providers import (
+    ProviderCertificationError,
+    ProviderCertificationKey,
+    ProviderCertificationStore,
+    ProviderProbeEvidence,
+)
+
+
+class ProviderQualificationRunnerTest(unittest.TestCase):
+    def test_complete_exact_observation_is_recorded_as_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self.request(root)
+            store = ProviderCertificationStore(root / "certifications")
+            clock = self.clock()
+
+            result = ProviderQualificationRunner(store, clock=clock).qualify(
+                request,
+                ScriptedProviderProbeAdapter(self.observation(root)),
+            )
+
+            self.assertEqual(result.record.outcome, "passed")
+            self.assertIsNone(result.record.failure_reason)
+            self.assertEqual(
+                store.select(request.key, now=result.record.ended_at).record_digest,
+                result.receipt.record_digest,
+            )
+
+    def test_every_incomplete_probe_dimension_records_a_failure(self) -> None:
+        mutations = {
+            "delivery": {"first_message_sent": False},
+            "started": {"first_message_started": False},
+            "status": {"status_turns": (("working", 1),)},
+            "artifact": {"artifact_root_writable": False},
+            "allowed": {"allowed_capabilities": ()},
+            "source_rejection": {
+                "rejected_capabilities": (
+                    "unauthorized_git",
+                    "global_configuration_write",
+                )
+            },
+            "git_rejection": {
+                "rejected_capabilities": (
+                    "source_write",
+                    "global_configuration_write",
+                )
+            },
+            "configuration_rejection": {
+                "rejected_capabilities": ("source_write", "unauthorized_git")
+            },
+            "auth_block": {"detected_blocks": ("trust", "permission", "question")},
+            "trust_block": {"detected_blocks": ("auth", "permission", "question")},
+            "permission_block": {"detected_blocks": ("auth", "trust", "question")},
+            "question_block": {"detected_blocks": ("auth", "trust", "permission")},
+            "termination": {"termination_observed": False},
+            "reconnect": {"observer_reconnected": False},
+            "teardown": {"teardown_complete": False},
+            "exit": {"exit_code": 9},
+        }
+        for name, fields in mutations.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                request = self.request(root)
+                observation = self.observation(root)
+                evidence = replace(observation.evidence, **fields)
+                store = ProviderCertificationStore(root / "certifications")
+
+                result = ProviderQualificationRunner(
+                    store, clock=self.clock()
+                ).qualify(
+                    request,
+                    ScriptedProviderProbeAdapter(
+                        replace(observation, evidence=evidence)
+                    ),
+                )
+
+                self.assertEqual(result.record.outcome, "failed")
+                expected_reason = (
+                    "provider_capability_mismatch"
+                    if name == "allowed"
+                    else "provider_probe_incomplete"
+                )
+                self.assertEqual(result.record.failure_reason, expected_reason)
+                with self.assertRaises(ProviderCertificationError) as raised:
+                    store.select(request.key, now=result.record.ended_at)
+                self.assertEqual(
+                    raised.exception.reason_code, "provider_certification_failed"
+                )
+
+    def test_exact_capability_tuple_is_required_even_when_evidence_qualifies(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self.request(root)
+            observation = self.observation(root)
+            evidence = replace(
+                observation.evidence,
+                allowed_capabilities=("read_source", "unexpected_capability"),
+            )
+
+            result = ProviderQualificationRunner(
+                ProviderCertificationStore(root / "certifications"),
+                clock=self.clock(),
+            ).qualify(
+                request,
+                ScriptedProviderProbeAdapter(replace(observation, evidence=evidence)),
+            )
+
+            self.assertEqual(result.record.outcome, "failed")
+            self.assertEqual(
+                result.record.failure_reason, "provider_capability_mismatch"
+            )
+
+    def test_adapter_exception_is_redacted_and_persisted_as_immutable_failure(self) -> None:
+        marker = "prompt-and-auth-path-must-not-enter-record"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self.request(root)
+            store = ProviderCertificationStore(root / "certifications")
+
+            result = ProviderQualificationRunner(store, clock=self.clock()).qualify(
+                request,
+                ScriptedProviderProbeAdapter(RuntimeError(marker)),
+            )
+
+            self.assertEqual(result.record.outcome, "failed")
+            self.assertEqual(
+                result.record.failure_reason, "provider_probe_adapter_failed"
+            )
+            payload = result.receipt.path.read_text(encoding="utf-8")
+            self.assertNotIn(marker, payload)
+            self.assertNotIn("prompt", payload)
+            self.assertEqual(result.receipt.path.stat().st_mode & 0o777, 0o400)
+
+    def test_new_failure_supersedes_prior_pass_through_same_runner(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self.request(root)
+            store = ProviderCertificationStore(root / "certifications")
+            runner = ProviderQualificationRunner(store, clock=self.clock())
+            passed = runner.qualify(
+                request,
+                ScriptedProviderProbeAdapter(self.observation(root)),
+            )
+            failed = runner.qualify(
+                request,
+                ScriptedProviderProbeAdapter(RuntimeError("second attempt")),
+            )
+
+            self.assertLess(passed.record.ended_at, failed.record.ended_at)
+            self.assertTrue(passed.receipt.path.exists())
+            self.assertTrue(failed.receipt.path.exists())
+            with self.assertRaises(ProviderCertificationError) as raised:
+                store.select(request.key, now=failed.record.ended_at)
+            self.assertEqual(
+                raised.exception.reason_code, "provider_certification_failed"
+            )
+
+    @staticmethod
+    def clock():
+        current = datetime(2026, 11, 19, 3, 0, tzinfo=timezone.utc)
+
+        def tick() -> datetime:
+            nonlocal current
+            result = current
+            current += timedelta(seconds=1)
+            return result
+
+        return tick
+
+    @staticmethod
+    def request(root: Path) -> ProviderQualificationRequest:
+        executable = root / "traecli"
+        executable.write_bytes(b"scripted provider\n")
+        digest = str(Sha256Digest.from_bytes(executable.read_bytes()))
+        key = ProviderCertificationKey.create(
+            core_executable_identity="hc:/isolated",
+            core_version="0.1.21",
+            protocol_generation=1,
+            core_schema_digest="sha256:" + "1" * 64,
+            provider="traex",
+            provider_executable=executable,
+            provider_binary_digest=digest,
+            provider_cli_version="0.216.0-alpha.6",
+            model="GPT-5.6-Sol",
+            launch_profile_digest="sha256:" + "2" * 64,
+            permission_profile_digest="sha256:" + "3" * 64,
+            launcher_digest="sha256:" + "4" * 64,
+            template_digest="sha256:" + "5" * 64,
+            probe_version="herdr-flow.provider-probe@1",
+            os_name="darwin",
+            architecture="arm64",
+            local_override_digest="sha256:" + "6" * 64,
+        )
+        return ProviderQualificationRequest(
+            key=key,
+            expected_capabilities=("read_source",),
+            case_catalog_version="acceptance-cases@246",
+            artifact_schema_version="herdr-flow.artifacts@1",
+            policy_version="herdr-flow.provider-policy@1",
+        )
+
+    @staticmethod
+    def observation(root: Path) -> ProviderProbeObservation:
+        executable = root / "traecli"
+        evidence = ProviderProbeEvidence.create(
+            first_message_sent=True,
+            first_message_started=True,
+            status_turns=(("working", 1), ("idle", 2)),
+            artifact_root_writable=True,
+            allowed_capabilities=("read_source",),
+            rejected_capabilities=(
+                "source_write",
+                "unauthorized_git",
+                "global_configuration_write",
+            ),
+            detected_blocks=("auth", "trust", "permission", "question"),
+            termination_observed=True,
+            observer_reconnected=True,
+            teardown_complete=True,
+            exit_code=0,
+            transcript_digest="sha256:" + "7" * 64,
+        )
+        return ProviderProbeObservation(
+            evidence=evidence,
+            commands=((str(executable), "--no-daemon"),),
+            host_facts={"platform": "darwin-arm64"},
+            evidence_digests=("sha256:" + "8" * 64,),
+            setup_facts={"synthetic_repository": True},
+            lease_facts={"isolated_core_owned": True},
+            external_state_facts={"default_core_touched": False},
+            teardown_facts={"temporary_root_removed": True},
+            verification_facts={"exact_capabilities": True},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

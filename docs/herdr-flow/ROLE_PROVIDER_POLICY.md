@@ -176,7 +176,7 @@ The tier, evidence, fingerprint, freshness, and deployment-acceptance rules are
 defined by the
 [Coordinator Verification and Acceptance Contract](TEST_ACCEPTANCE.md).
 
-`herdr-flow doctor providers` certifies a tuple of:
+`herdr-flow doctor providers --qualify` explicitly certifies a tuple of:
 
 - executable path;
 - provider CLI version;

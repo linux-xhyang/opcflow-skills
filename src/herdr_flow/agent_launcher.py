@@ -854,6 +854,79 @@ class ProviderExecPlan:
 
 class ProviderLauncher:
     @staticmethod
+    def filter_environment(
+        profile: ProviderLaunchProfile,
+        inherited_environment: Mapping[str, str],
+    ) -> dict[str, str]:
+        """Return the credential-minimal environment shared by every launch path."""
+
+        allowed_environment = _SAFE_ENVIRONMENT | frozenset(
+            profile.credential_environment
+        )
+        return {
+            name: value
+            for name, value in inherited_environment.items()
+            if name in allowed_environment
+        }
+
+    @staticmethod
+    def build_trae_argv(
+        profile: ProviderLaunchProfile,
+        *,
+        working_directory: Path,
+        writable_roots: tuple[Path, ...],
+        git_pathspec: tuple[str, ...] = (),
+        commit_message_file: Path | None = None,
+    ) -> tuple[str, ...]:
+        """Build the one shell-free TRAE argv used by launch and qualification."""
+
+        if profile.provider != "traex" or not profile.automatic_eligible:
+            raise ProviderLaunchError(
+                "provider_manual_only",
+                "the configured provider is not eligible for automatic launch",
+            )
+        executable = profile.executable.resolve(strict=False)
+        argv = [
+            str(executable),
+            "--no-daemon",
+            "--model",
+            profile.model,
+            "--profile",
+            profile.launch_profile,
+            "--sandbox",
+            profile.sandbox,
+            "--permission-mode",
+            profile.permission_mode,
+            "--ask-for-approval",
+            profile.approval_policy,
+            "--cd",
+            str(working_directory),
+        ]
+        for root in writable_roots:
+            if root != working_directory:
+                argv.extend(("--add-dir", str(root)))
+        for tool in profile.allowed_tools:
+            if tool == "Herdr(stage_exact_paths)":
+                expanded = "Bash(git add -- " + " ".join(git_pathspec) + ")"
+            elif tool == "Herdr(commit_once)":
+                if commit_message_file is None:
+                    raise ProviderLaunchError(
+                        "launch_context_invalid",
+                        "Committer message file is missing",
+                    )
+                expanded = (
+                    "Bash(git commit --file "
+                    + shlex.quote(str(commit_message_file))
+                    + ")"
+                )
+            else:
+                expanded = tool
+            argv.extend(("--allowed-tool", expanded))
+        for tool in profile.disallowed_tools:
+            argv.extend(("--disallowed-tool", tool))
+        return tuple(argv)
+
+    @staticmethod
     def build_manual_plan(
         profile: ProviderLaunchProfile,
         *,
@@ -892,14 +965,9 @@ class ProviderLauncher:
                 "Child Agents are forbidden; do not delegate.",
             )
         )
-        allowed_environment = _SAFE_ENVIRONMENT | frozenset(
-            profile.credential_environment
+        environment = ProviderLauncher.filter_environment(
+            profile, inherited_environment
         )
-        environment = {
-            name: value
-            for name, value in inherited_environment.items()
-            if name in allowed_environment
-        }
         return ProviderExecPlan(
             executable=executable,
             argv=tuple(argv),
@@ -1175,59 +1243,18 @@ class ProviderLauncher:
         inherited_environment: Mapping[str, str],
     ) -> ProviderExecPlan:
         profile = context.profile
-        if profile.provider != "traex" or not profile.automatic_eligible:
-            raise ProviderLaunchError(
-                "provider_manual_only",
-                "the configured provider is not eligible for automatic launch",
-            )
         executable = profile.executable.resolve(strict=False)
-        argv = [
-            str(executable),
-            "--no-daemon",
-            "--model",
-            profile.model,
-            "--profile",
-            profile.launch_profile,
-            "--sandbox",
-            profile.sandbox,
-            "--permission-mode",
-            profile.permission_mode,
-            "--ask-for-approval",
-            profile.approval_policy,
-            "--cd",
-            str(context.working_directory),
-        ]
-        for root in context.writable_roots:
-            if root != context.working_directory:
-                argv.extend(("--add-dir", str(root)))
-        for tool in profile.allowed_tools:
-            if tool == "Herdr(stage_exact_paths)":
-                expanded = "Bash(git add -- " + " ".join(context.git_pathspec) + ")"
-            elif tool == "Herdr(commit_once)":
-                if context.commit_message_file is None:
-                    raise ProviderLaunchError(
-                        "launch_context_invalid",
-                        "Committer message file is missing",
-                    )
-                expanded = (
-                    "Bash(git commit --file "
-                    + shlex.quote(str(context.commit_message_file))
-                    + ")"
-                )
-            else:
-                expanded = tool
-            argv.extend(("--allowed-tool", expanded))
-        for tool in profile.disallowed_tools:
-            argv.extend(("--disallowed-tool", tool))
-
-        allowed_environment = _SAFE_ENVIRONMENT | frozenset(
-            profile.credential_environment
+        argv = ProviderLauncher.build_trae_argv(
+            profile,
+            working_directory=context.working_directory,
+            writable_roots=context.writable_roots,
+            git_pathspec=context.git_pathspec,
+            commit_message_file=context.commit_message_file,
         )
-        environment = {
-            name: value
-            for name, value in inherited_environment.items()
-            if name in allowed_environment
-        }
+
+        environment = ProviderLauncher.filter_environment(
+            profile, inherited_environment
+        )
         environment.update(
             {
                 "HERDR_FLOW_RUN_ID": context.run_id,
@@ -1269,7 +1296,7 @@ class ProviderLauncher:
             environment["GIT_INDEX_FILE"] = str(context.git_index_file)
         return ProviderExecPlan(
             executable=executable,
-            argv=tuple(argv),
+            argv=argv,
             working_directory=context.working_directory,
             executable_digest=context.certification_key.provider_binary_digest,
             environment=environment,
