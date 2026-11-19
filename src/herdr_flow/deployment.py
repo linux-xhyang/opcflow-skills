@@ -828,10 +828,9 @@ class DeploymentManager:
 
     @staticmethod
     def _remove_release(release: Path) -> None:
-        for path in release.rglob("*"):
-            if path.is_symlink():
-                DeploymentManager._inspection_failure("GC release contains a symlink")
         for path in sorted(release.rglob("*"), reverse=True):
+            if path.is_symlink():
+                continue
             if path.is_dir():
                 os.chmod(path, 0o700)
             elif path.is_file():
@@ -1757,9 +1756,10 @@ class DeploymentManager:
             )
         for path in root.rglob("*"):
             if path.is_symlink():
-                raise DeploymentError(
-                    "release_stage_symlink",
-                    "materialized release contains an unexpected symlink",
+                DeploymentManager._validate_release_symlink(
+                    root,
+                    path,
+                    reason_code="release_stage_symlink",
                     exit_code=ExitCode.READINESS,
                 )
         executable = root / "venv" / "bin" / "herdr-flow"
@@ -1791,12 +1791,34 @@ class DeploymentManager:
     def _write_release_inventory(root: Path) -> None:
         inventory_path = root / "release-integrity.json"
         files: list[dict[str, Any]] = []
+        symlinks: list[dict[str, Any]] = []
         for path in sorted(root.rglob("*")):
-            if path == inventory_path or path.is_dir():
+            if path == inventory_path:
                 continue
-            if path.is_symlink() or not path.is_file():
+            if path.is_symlink():
+                target = DeploymentManager._validate_release_symlink(
+                    root,
+                    path,
+                    reason_code="release_stage_symlink",
+                    exit_code=ExitCode.READINESS,
+                )
+                target_bytes = os.fsencode(target)
+                metadata = path.lstat()
+                symlinks.append(
+                    {
+                        "path": path.relative_to(root).as_posix(),
+                        "mode": stat.S_IMODE(metadata.st_mode),
+                        "size": len(target_bytes),
+                        "target": target,
+                        "digest": str(Sha256Digest.from_bytes(target_bytes)),
+                    }
+                )
+                continue
+            if path.is_dir():
+                continue
+            if not path.is_file():
                 raise DeploymentError(
-                    "release_stage_symlink",
+                    "release_stage_invalid",
                     "release inventory contains an unsupported file type",
                     exit_code=ExitCode.READINESS,
                 )
@@ -1811,7 +1833,11 @@ class DeploymentManager:
             )
         inventory_path.write_bytes(
             canonical_json_bytes(
-                {"schema": "herdr-flow.release-integrity@1", "files": files}
+                {
+                    "schema": "herdr-flow.release-integrity@1",
+                    "files": files,
+                    "symlinks": symlinks,
+                }
             )
         )
         os.chmod(inventory_path, 0o444)
@@ -1829,7 +1855,12 @@ class DeploymentManager:
                 exit_code=ExitCode.INSPECTION_ONLY,
             ) from error
         files = record.get("files") if isinstance(record, dict) else None
-        if record.get("schema") != "herdr-flow.release-integrity@1" or not isinstance(files, list):
+        symlinks = record.get("symlinks") if isinstance(record, dict) else None
+        if (
+            record.get("schema") != "herdr-flow.release-integrity@1"
+            or not isinstance(files, list)
+            or not isinstance(symlinks, list)
+        ):
             raise DeploymentError(
                 "retained_release_altered",
                 "release integrity inventory is invalid",
@@ -1871,10 +1902,58 @@ class DeploymentManager:
                     exit_code=ExitCode.INSPECTION_ONLY,
                 )
             expected_paths.add(relative)
+        for item in symlinks:
+            if not isinstance(item, dict) or set(item) != {
+                "path",
+                "mode",
+                "size",
+                "target",
+                "digest",
+            }:
+                raise DeploymentError(
+                    "retained_release_altered",
+                    "release integrity symlink entry is invalid",
+                    exit_code=ExitCode.INSPECTION_ONLY,
+                )
+            relative = item["path"]
+            if not isinstance(relative, str) or relative in expected_paths:
+                raise DeploymentError(
+                    "retained_release_altered",
+                    "release integrity symlink path is invalid",
+                    exit_code=ExitCode.INSPECTION_ONLY,
+                )
+            pure = Path(relative)
+            if pure.is_absolute() or ".." in pure.parts:
+                raise DeploymentError(
+                    "retained_release_altered",
+                    "release integrity symlink path escapes its root",
+                    exit_code=ExitCode.INSPECTION_ONLY,
+                )
+            path = root / pure
+            target = DeploymentManager._validate_release_symlink(
+                root,
+                path,
+                reason_code="retained_release_altered",
+                exit_code=ExitCode.INSPECTION_ONLY,
+            )
+            target_bytes = os.fsencode(target)
+            metadata = path.lstat()
+            if (
+                target != item["target"]
+                or len(target_bytes) != item["size"]
+                or stat.S_IMODE(metadata.st_mode) != item["mode"]
+                or str(Sha256Digest.from_bytes(target_bytes)) != item["digest"]
+            ):
+                raise DeploymentError(
+                    "retained_release_altered",
+                    "retained release symlink differs from its inventory",
+                    exit_code=ExitCode.INSPECTION_ONLY,
+                )
+            expected_paths.add(relative)
         observed_paths = {
             path.relative_to(root).as_posix()
             for path in root.rglob("*")
-            if path.is_file() and path != inventory_path
+            if (path.is_file() or path.is_symlink()) and path != inventory_path
         }
         if observed_paths != expected_paths:
             raise DeploymentError(
@@ -1886,11 +1965,45 @@ class DeploymentManager:
     @staticmethod
     def _seal_release(root: Path) -> None:
         for path in sorted(root.rglob("*"), reverse=True):
+            if path.is_symlink():
+                continue
             if path.is_file():
                 mode = stat.S_IMODE(path.stat().st_mode)
                 os.chmod(path, 0o555 if mode & 0o111 else 0o444)
             elif path.is_dir():
                 os.chmod(path, 0o555)
+
+    @staticmethod
+    def _validate_release_symlink(
+        root: Path,
+        path: Path,
+        *,
+        reason_code: str,
+        exit_code: ExitCode,
+    ) -> str:
+        relative = path.relative_to(root).as_posix()
+        target = os.readlink(path)
+        if relative == "venv/bin/python":
+            target_path = Path(target)
+            valid = (
+                target_path.is_absolute()
+                and target_path.is_file()
+                and os.access(target_path, os.X_OK)
+            )
+        elif relative == "venv/bin/python3":
+            valid = target == "python"
+        elif relative.startswith("venv/bin/python3."):
+            minor = relative.removeprefix("venv/bin/python3.")
+            valid = minor.isdigit() and target == "python"
+        else:
+            valid = False
+        if not valid:
+            raise DeploymentError(
+                reason_code,
+                "release contains an unsupported symbolic link",
+                exit_code=exit_code,
+            )
+        return target
 
     @staticmethod
     def _verify_expected_template_state(template: ManagedTemplatePlan) -> None:

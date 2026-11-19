@@ -23,6 +23,7 @@ from herdr_flow.deployment import (
     OfflineReleaseBuilder,
 )
 from herdr_flow.digests import Sha256Digest
+from herdr_flow.identities import ExitCode
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -250,6 +251,31 @@ class FixtureReleaseBuilder:
         )
 
 
+class UvSymlinkFixtureReleaseBuilder(FixtureReleaseBuilder):
+    def materialize(self, plan: object, destination: Path) -> None:
+        super().materialize(plan, destination)
+        bin_root = destination / "venv" / "bin"
+        (bin_root / "python").symlink_to(Path(sys.executable).resolve())
+        (bin_root / "python3").symlink_to("python")
+        (bin_root / f"python{sys.version_info.major}.{sys.version_info.minor}").symlink_to(
+            "python"
+        )
+
+
+class FailingUvSymlinkFixtureReleaseBuilder:
+    def materialize(self, plan: object, destination: Path) -> None:
+        del plan
+        bin_root = destination / "venv" / "bin"
+        bin_root.mkdir(parents=True)
+        (bin_root / "python").symlink_to(Path(sys.executable).resolve())
+        (bin_root / "python3").symlink_to("python")
+        raise DeploymentError(
+            "offline_build_failed",
+            "offline release build command failed",
+            exit_code=ExitCode.READINESS,
+        )
+
+
 class DeploymentTransactionTest(_DeploymentSupport, unittest.TestCase):
     def test_deploy_installs_managed_files_and_switches_current_last(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -286,6 +312,76 @@ class DeploymentTransactionTest(_DeploymentSupport, unittest.TestCase):
             self.assertEqual(receipt["schema"], "herdr-flow.deployment-receipt@1")
             self.assertEqual(receipt["outcome"], "completed")
             self.assertTrue(receipt["activated"])
+
+    def test_uv_python_symlinks_are_inventoried_and_revalidated(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository = self._repository(root / "repository")
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            paths = DeploymentPaths.isolated(home)
+
+            result = self._manager().deploy(
+                DeploymentRequest(repository=repository, paths=paths),
+                builder=UvSymlinkFixtureReleaseBuilder(),
+            )
+
+            release = paths.releases_root / result.release_id
+            inventory = json.loads(
+                (release / "release-integrity.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                [item["path"] for item in inventory["symlinks"]],
+                [
+                    "venv/bin/python",
+                    "venv/bin/python3",
+                    f"venv/bin/python{sys.version_info.major}.{sys.version_info.minor}",
+                ],
+            )
+            self.assertEqual(self._manager().doctor(paths=paths)["status"], "ready")
+            bin_root = release / "venv" / "bin"
+            bin_root.chmod(0o755)
+            (bin_root / "python3").unlink()
+            (bin_root / "python3").symlink_to("python3.999")
+            self.assertIn(
+                "retained_release_altered",
+                self._manager().doctor(paths=paths)["reason_codes"],
+            )
+
+    def test_staging_builder_failure_preserves_reason_and_rolls_back_uv_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository = self._repository(root / "repository")
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            paths = DeploymentPaths.isolated(home)
+            manager = self._manager()
+
+            with self.assertRaises(DeploymentError) as caught:
+                manager.deploy(
+                    DeploymentRequest(repository=repository, paths=paths),
+                    builder=FailingUvSymlinkFixtureReleaseBuilder(),
+                )
+
+            self.assertEqual(caught.exception.reason_code, "offline_build_failed")
+            operations = tuple(paths.operations_root.iterdir())
+            self.assertEqual(len(operations), 1)
+            operation = operations[0]
+            journal = json.loads(
+                (operation / "journal.json").read_text(encoding="utf-8")
+            )
+            receipt = json.loads(
+                (operation / "receipt.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(journal["status"], "rolled_back")
+            self.assertEqual(receipt["outcome"], "rolled_back")
+            self.assertFalse((operation / "staging").exists())
+
+            retry = manager.deploy(
+                DeploymentRequest(repository=repository, paths=paths),
+                builder=FixtureReleaseBuilder(),
+            )
+            self.assertEqual(retry.status, "completed")
 
     def test_owned_upgrade_succeeds_but_intervening_user_edit_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
