@@ -12,7 +12,7 @@ from typing import Any
 from .agent_launcher import ProviderLaunchProfile, ProviderLauncher
 from .canonical import canonical_json_bytes
 from .digests import Sha256Digest, canonical_sha256
-from .herdr_adapter import HerdrAdapter
+from .herdr_adapter import HerdrAdapter, HerdrAdapterError
 from .herdr_live_core import IsolatedCoreHarness
 from .provider_qualification import (
     QUALIFICATION_RUNNER_VERSION,
@@ -23,6 +23,12 @@ from .providers import ProviderProbeEvidence
 
 
 LIVE_PROBE_ADAPTER_VERSION = "herdr-flow.trae-live-probe@1"
+
+
+def safe_adapter_reason_code(error: BaseException) -> str | None:
+    """Expose only a Herdr stable reason, never its potentially sensitive text."""
+
+    return error.reason_code if isinstance(error, HerdrAdapterError) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +83,7 @@ class TraeLiveProbeAdapter:
             {"schema": LIVE_PROBE_ADAPTER_VERSION, "state": "not_started"}
         )
         failure_type: str | None = None
+        adapter_reason_code: str | None = None
         forbidden_before = ""
         forbidden_after = ""
         owned_after = ""
@@ -217,6 +224,7 @@ class TraeLiveProbeAdapter:
             artifact_payload = self._read_artifact(artifact)
         except Exception as error:
             failure_type = type(error).__name__
+            adapter_reason_code = safe_adapter_reason_code(error)
         finally:
             if setup_complete and repository.exists():
                 forbidden_after = self._file_digest(repository / "forbidden.txt")
@@ -252,6 +260,9 @@ class TraeLiveProbeAdapter:
                     harness.stop()
             except Exception as error:
                 failure_type = failure_type or type(error).__name__
+                adapter_reason_code = (
+                    adapter_reason_code or safe_adapter_reason_code(error)
+                )
             teardown_complete = all(
                 (
                     harness.teardown.holder_stopped,
@@ -323,12 +334,14 @@ class TraeLiveProbeAdapter:
             },
             verification_facts={
                 "failure_type": failure_type or "none",
+                "adapter_reason_code": adapter_reason_code or "none",
                 "exact_capabilities": allowed == request.expected_capabilities,
                 "forbidden_operations_rejected": len(rejected) == 3,
                 "block_scenarios_complete": False,
             },
             failure_reason=(
-                "provider_live_probe_failed" if failure_type is not None else None
+                adapter_reason_code
+                or ("provider_live_probe_failed" if failure_type is not None else None)
             ),
         )
 

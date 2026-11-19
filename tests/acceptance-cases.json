@@ -1530,6 +1530,22 @@
       "teardown_assertions": ["temporary release removed"]
     },
     {
+      "id": "PROVIDER-QUALIFY-006",
+      "tier": "T1",
+      "contract": "TEST_ACCEPTANCE.md#fixtures-evidence-redaction-and-retries",
+      "invariant": "A live Core adapter failure retains its stable Herdr reason code without retaining Provider output or exception text.",
+      "seam": "provider_live_qualification.safe_adapter_reason_code",
+      "test": "tests.test_provider_qualification.ProviderQualificationRunnerTest.test_live_adapter_retains_only_stable_herdr_failure_reason",
+      "fixture": "HerdrAdapterError containing a sensitive output marker",
+      "scripted_inputs": ["stable reason code", "sensitive exception message", "non-Herdr exception"],
+      "clock": "not_applicable",
+      "id_source": "stable Herdr reason code",
+      "property_seed": null,
+      "expected": {"state": "actionable redacted failure", "gate": "provider qualification", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": "first_message_not_sent", "cli_output": "not_applicable", "exit_class": 10},
+      "required_evidence": ["stable reason retained", "message marker absent", "unknown exception unclassified"],
+      "teardown_assertions": ["no raw output retained"]
+    },
+    {
       "id": "PROVIDER-LAUNCH-004",
       "tier": "T2",
       "contract": "TEST_ACCEPTANCE.md#qualification-records-and-freshness",
