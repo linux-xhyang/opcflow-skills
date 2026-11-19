@@ -10,6 +10,7 @@ from unittest.mock import patch
 from herdr_flow.digests import Sha256Digest
 from herdr_flow.herdr_adapter import HerdrAdapterError
 from herdr_flow.provider_live_qualification import safe_adapter_reason_code
+from herdr_flow.provider_qualification_catalog import _local_override_digest
 from herdr_flow.provider_qualification import (
     ProviderProbeObservation,
     ProviderQualificationRequest,
@@ -25,6 +26,35 @@ from herdr_flow.providers import (
 
 
 class ProviderQualificationRunnerTest(unittest.TestCase):
+    def test_native_trae_profile_bytes_change_local_override_key_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local_root = root / "herdr-flow"
+            trae_home = root / "trae"
+            local_root.mkdir()
+            trae_home.mkdir()
+
+            absent = _local_override_digest(
+                local_root,
+                trae_home=trae_home,
+                launch_profile="embedded-herdr",
+            )
+            profile = trae_home / "embedded-herdr.traecli.toml"
+            profile.write_text("features = {}\n", encoding="utf-8")
+            present = _local_override_digest(
+                local_root,
+                trae_home=trae_home,
+                launch_profile="embedded-herdr",
+            )
+            profile.write_text("model = \"fixture\"\n", encoding="utf-8")
+            changed = _local_override_digest(
+                local_root,
+                trae_home=trae_home,
+                launch_profile="embedded-herdr",
+            )
+
+            self.assertEqual(len({absent, present, changed}), 3)
+
     def test_live_adapter_retains_only_stable_herdr_failure_reason(self) -> None:
         marker = "sensitive-provider-output-must-not-be-retained"
         error = HerdrAdapterError("first_message_not_sent", marker)
@@ -241,7 +271,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return ProviderQualificationRequest(
             key=key,
             expected_capabilities=("read_source",),
-            case_catalog_version="acceptance-cases@248",
+            case_catalog_version="acceptance-cases@249",
             artifact_schema_version="herdr-flow.artifacts@1",
             policy_version="herdr-flow.provider-policy@1",
         )

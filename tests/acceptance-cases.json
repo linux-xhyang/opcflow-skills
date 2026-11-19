@@ -1546,6 +1546,22 @@
       "teardown_assertions": ["no raw output retained"]
     },
     {
+      "id": "PROVIDER-QUALIFY-007",
+      "tier": "T1",
+      "contract": "TEST_ACCEPTANCE.md#t4-exact-provider-certification",
+      "invariant": "The exact T4 key changes when the named native TRAE profile is absent, created, or byte-modified without retaining profile content.",
+      "seam": "provider_qualification_catalog._local_override_digest",
+      "test": "tests.test_provider_qualification.ProviderQualificationRunnerTest.test_native_trae_profile_bytes_change_local_override_key_digest",
+      "fixture": "temporary TRAE_HOME with absent and two profile byte states",
+      "scripted_inputs": ["absent profile", "created profile", "changed profile"],
+      "clock": "not_applicable",
+      "id_source": "Provider-local configuration digest",
+      "property_seed": null,
+      "expected": {"state": "three distinct exact keys", "gate": "provider qualification", "journal_events": 0, "operation_count": 0, "side_effect": "temporary profile fixture only", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0},
+      "required_evidence": ["absence bound", "creation invalidates", "byte change invalidates"],
+      "teardown_assertions": ["profile contents absent from records", "temporary root removed"]
+    },
+    {
       "id": "PROVIDER-LAUNCH-004",
       "tier": "T2",
       "contract": "TEST_ACCEPTANCE.md#qualification-records-and-freshness",

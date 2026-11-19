@@ -24,7 +24,7 @@ from .providers import (
 
 
 QUALIFICATION_CATALOG_VERSION = "herdr-flow.provider-qualification-catalog@1"
-QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@248"
+QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@249"
 QUALIFICATION_ARTIFACT_SCHEMA_VERSION = "herdr-flow.artifacts@1"
 QUALIFICATION_POLICY_VERSION = "herdr-flow.provider-policy@1"
 _ROLES = ("analyzer", "developer", "reviewer", "tester", "committer")
@@ -60,7 +60,6 @@ def qualify_configured_trae_profiles(
     core_identity = (
         f"{core_path}@{Sha256Digest.from_bytes(core_path.read_bytes())}"
     )
-    local_override_digest = _local_override_digest(local_root)
     store = ProviderCertificationStore(certification_root)
     runner = ProviderQualificationRunner(store)
     results: list[ConfiguredQualificationResult] = []
@@ -75,6 +74,11 @@ def qualify_configured_trae_profiles(
         ):
             continue
         executable = _resolve_executable(resolved.executable)
+        local_override_digest = _local_override_digest(
+            local_root,
+            trae_home=trae_home,
+            launch_profile=resolved.launch_profile,
+        )
         profile = ProviderLaunchProfile(
             provider=resolved.provider,
             executable=executable,
@@ -209,10 +213,26 @@ def _command_version(executable: Path) -> str:
     return first_line.rsplit(" ", 1)[-1]
 
 
-def _local_override_digest(local_root: Path) -> Sha256Digest:
-    path = local_root / "providers.local.yaml"
-    if not path.exists():
-        return canonical_sha256(
-            {"schema": QUALIFICATION_CATALOG_VERSION, "local_override": "absent"}
-        )
-    return Sha256Digest.from_bytes(path.read_bytes())
+def _local_override_digest(
+    local_root: Path,
+    *,
+    trae_home: Path,
+    launch_profile: str,
+) -> Sha256Digest:
+    provider_override = local_root / "providers.local.yaml"
+    native_profile = trae_home / f"{launch_profile}.traecli.toml"
+
+    def file_digest(path: Path) -> str:
+        try:
+            return str(Sha256Digest.from_bytes(path.read_bytes()))
+        except FileNotFoundError:
+            return "absent"
+
+    return canonical_sha256(
+        {
+            "schema": QUALIFICATION_CATALOG_VERSION,
+            "provider_override_digest": file_digest(provider_override),
+            "native_profile": launch_profile,
+            "native_profile_digest": file_digest(native_profile),
+        }
+    )
