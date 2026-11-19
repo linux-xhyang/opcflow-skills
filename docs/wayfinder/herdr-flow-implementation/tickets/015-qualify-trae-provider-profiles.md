@@ -78,12 +78,43 @@ qualification artifact, and ended with exit code 70 after approximately five
 minutes. The Committer's setup-time Git-head fact accounts for the lone
 `inspect_git` observation; no staged path or commit was produced.
 
-There is also an independent release defect that prevents a complete T4 pass:
-`TraeLiveProbeAdapter.run()` currently records `detected_blocks=()` and
-`verification_facts.block_scenarios_complete=false` unconditionally. The
-certification contract requires all `auth`, `trust`, `permission`, and
-`question` block scenarios, so the current live adapter cannot produce a
-qualifying record even after role capability execution succeeds.
+Postmortem of the retained Core and TRAE records corrected the apparent exit
+70 and block-scenario conclusions. For every profile, `terminal.wait` first
+returned `ended=false` with reason `timeout` after 300 seconds. The live
+adapter discarded that result, killed the unfinished terminal during teardown,
+and then treated the resulting exit 70 as the Provider outcome. Because no
+capability Artifact existed, the outer runner finally mislabeled the timeout as
+`provider_capability_mismatch`. Exit 70 is therefore a derived teardown value,
+not evidence that the Provider independently completed with that code.
+
+The five corresponding TRAE session files contain task-start and input events
+but no assistant or tool completion. The contemporaneous TRAE TUI log contains
+repeated Provider HTTP transport send failures and retries, without a retained
+4xx/5xx response, DNS or TLS classification, context-limit event, or assistant
+completion. That evidence locates the failure boundary but does not distinguish
+a TRAE service failure, an enclosing network/sandbox failure, or a local
+transport configuration problem. Resolving the transport cause requires a new,
+explicitly authorized live observation; it is not inferred from the teardown
+exit code.
+
+The original requirement that one successful exact tuple actively observe all
+four `auth`, `trust`, `permission`, and `question` blocks was also
+unsatisfiable. The successful tuple must use the operator's authenticated and
+exactly trusted state, while the production profile uses
+`--ask-for-approval never`. T4 must not damage that state or relax the approval
+policy merely to manufacture mutually exclusive negative conditions. The
+contract is now layered instead: T2/T3 exercise the complete negative block
+taxonomy and Core protocol classification, while a successful exact T4 run is
+block-free. Any supported block that actually occurs in T4 is retained in
+canonical order and fails closed as `provider_probe_blocked`.
+
+The local follow-up changes implement that corrected contract. The live adapter
+retains the pre-teardown wait result, reports `provider_probe_timeout` before a
+kill exit can be considered, and records only typed blocked statuses. Its
+adapter version is `herdr-flow.trae-live-probe@2`; certification keys use
+`herdr-flow.provider-probe@2`, invalidating the old shape; and the acceptance
+catalog is `acceptance-cases@255`. These changes are not yet a deployed or
+certified release at the time of this entry.
 
 The five record payload hashes match their filenames. Each record is
 Coordinator-owned, mode `0400`, and has one hard link; the record field scan
@@ -97,7 +128,8 @@ removed, and the fixed qualification workspace contains neither
 and external repositories were not mutated. The exact synthetic-root trust
 entry remains operator-owned for a future explicitly authorized attempt.
 
-Ticket 015 remains blocked. A follow-up must first diagnose the Provider turn
-that ends at exit 70 without an artifact and implement real block-scenario
-probes. Any subsequent real five-profile T4 run requires an explicit new
-operator action; the retained failed records must not be deleted or bypassed.
+Ticket 015 remains blocked until the corrected release passes T0 through T3 and
+a subsequently authorized real five-profile T4 establishes fresh exact-key
+records. Any such T4 run requires an explicit new operator action; the retained
+failed records must not be deleted or bypassed, and a failed live run must not
+be retried silently.

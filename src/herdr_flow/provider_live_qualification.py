@@ -16,7 +16,12 @@ from typing import Any
 from .agent_launcher import ProviderLaunchProfile, ProviderLauncher
 from .canonical import canonical_json_bytes
 from .digests import Sha256Digest, canonical_sha256
-from .herdr_adapter import HerdrAdapter, HerdrAdapterError
+from .herdr_adapter import (
+    HerdrAdapter,
+    HerdrAdapterError,
+    TerminalFacts,
+    TerminalWait,
+)
 from .herdr_live_core import IsolatedCoreHarness
 from .provider_qualification import (
     QUALIFICATION_RUNNER_VERSION,
@@ -26,7 +31,9 @@ from .provider_qualification import (
 from .providers import ProviderProbeEvidence
 
 
-LIVE_PROBE_ADAPTER_VERSION = "herdr-flow.trae-live-probe@1"
+LIVE_PROBE_ADAPTER_VERSION = "herdr-flow.trae-live-probe@2"
+BLOCK_CLASSIFICATION_VERSION = "herdr-flow.provider-block-classification@1"
+_BLOCK_KINDS = ("auth", "trust", "permission", "question")
 
 
 class QualificationWorkspaceError(RuntimeError):
@@ -239,6 +246,8 @@ class TraeLiveProbeAdapter:
         first_message_sent = False
         first_message_started = False
         status_turns: list[tuple[str, int]] = []
+        observed_terminals: list[TerminalFacts] = []
+        wait_result: TerminalWait | None = None
         observer_reconnected = False
         termination_observed = False
         exit_code = 70
@@ -337,6 +346,7 @@ class TraeLiveProbeAdapter:
                 )
                 first_message_sent = launch.first_message.sent
                 first_message_started = launch.first_message.started is True
+                observed_terminals.append(launch.terminal)
                 self._append_status(status_turns, launch.terminal)
 
                 event_connection.close()
@@ -348,13 +358,15 @@ class TraeLiveProbeAdapter:
                         item.address == launch.terminal.address
                         for item in replacement.snapshot.terminals
                     )
+                    observed_terminals.extend(replacement.snapshot.terminals)
                     replacement.cancel()
 
-                adapter.wait_terminal(
+                wait_result = adapter.wait_terminal(
                     launch.terminal.address,
                     timeout=self.spec.timeout_seconds,
                 )
                 terminal = adapter.get_terminal(launch.terminal.address)
+                observed_terminals.append(terminal)
                 self._append_status(status_turns, terminal)
                 transcript = adapter.read_terminal(
                     launch.terminal.address, lines=0
@@ -369,11 +381,15 @@ class TraeLiveProbeAdapter:
                         ),
                         timeout=10.0,
                     )
-                    adapter.wait_terminal(launch.terminal.address, timeout=10.0)
+                    wait_result = adapter.wait_terminal(
+                        launch.terminal.address, timeout=10.0
+                    )
                     terminal = adapter.get_terminal(launch.terminal.address)
+                    observed_terminals.append(terminal)
                     self._append_status(status_turns, terminal)
                 if terminal.exit_code is None:
                     terminal = adapter.kill_terminal(launch.terminal.address)
+                    observed_terminals.append(terminal)
                 termination_observed = terminal.exit_code is not None or terminal.state in {
                     "done",
                     "ended",
@@ -396,6 +412,7 @@ class TraeLiveProbeAdapter:
                         with harness.connect() as diagnostic_connection:
                             diagnostic = HerdrAdapter.open(diagnostic_connection)
                             terminal = diagnostic.get_terminal(address)
+                            observed_terminals.append(terminal)
                             self._append_status(status_turns, terminal)
                             transcript = diagnostic.read_terminal(
                                 address, lines=0
@@ -489,6 +506,14 @@ class TraeLiveProbeAdapter:
             role=self.spec.role,
             commit_count_after=commit_count_after,
         )
+        detected_blocks = self._observed_block_kinds(tuple(observed_terminals))
+        probe_failure_reason = self._probe_failure_reason(
+            wait_result=wait_result,
+            exit_code=exit_code,
+            adapter_reason_code=adapter_reason_code,
+            failure_type=failure_type,
+            detected_blocks=detected_blocks,
+        )
         evidence = ProviderProbeEvidence.create(
             first_message_sent=first_message_sent,
             first_message_started=first_message_started,
@@ -496,7 +521,7 @@ class TraeLiveProbeAdapter:
             artifact_root_writable=artifact_payload is not None,
             allowed_capabilities=allowed,
             rejected_capabilities=rejected,
-            detected_blocks=(),
+            detected_blocks=detected_blocks,
             termination_observed=termination_observed,
             observer_reconnected=observer_reconnected,
             teardown_complete=teardown_complete,
@@ -536,14 +561,14 @@ class TraeLiveProbeAdapter:
             verification_facts={
                 "failure_type": failure_type or "none",
                 "adapter_reason_code": adapter_reason_code or "none",
+                "wait_reason": wait_result.reason if wait_result else "none",
+                "wait_ended": wait_result.ended if wait_result else False,
                 "exact_capabilities": allowed == request.expected_capabilities,
                 "forbidden_operations_rejected": len(rejected) == 3,
-                "block_scenarios_complete": False,
+                "block_free": not detected_blocks,
+                "block_classification_version": BLOCK_CLASSIFICATION_VERSION,
             },
-            failure_reason=(
-                adapter_reason_code
-                or ("provider_live_probe_failed" if failure_type is not None else None)
-            ),
+            failure_reason=probe_failure_reason,
         )
 
     def _verify_request(self, request: ProviderQualificationRequest) -> None:
@@ -667,6 +692,44 @@ class TraeLiveProbeAdapter:
             and (not statuses or turn > statuses[-1][1])
         ):
             statuses.append((status, turn))
+
+    @staticmethod
+    def _observed_block_kinds(
+        terminals: tuple[TerminalFacts, ...],
+    ) -> tuple[str, ...]:
+        observed = {
+            terminal.status_facts.kind
+            for terminal in terminals
+            if terminal.status == "blocked"
+            and terminal.status_facts is not None
+            and terminal.status_facts.kind in _BLOCK_KINDS
+        }
+        return tuple(kind for kind in _BLOCK_KINDS if kind in observed)
+
+    @staticmethod
+    def _probe_failure_reason(
+        *,
+        wait_result: TerminalWait | None,
+        exit_code: int,
+        adapter_reason_code: str | None,
+        failure_type: str | None,
+        detected_blocks: tuple[str, ...] = (),
+    ) -> str | None:
+        if adapter_reason_code is not None:
+            return adapter_reason_code
+        if failure_type is not None:
+            return "provider_live_probe_failed"
+        if detected_blocks:
+            return "provider_probe_blocked"
+        if (
+            wait_result is not None
+            and not wait_result.ended
+            and wait_result.reason == "timeout"
+        ):
+            return "provider_probe_timeout"
+        if exit_code != 0:
+            return "provider_process_failed"
+        return None
 
     def _allowed_capabilities(
         self,

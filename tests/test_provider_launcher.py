@@ -1149,7 +1149,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 artifact_root_writable=artifact.read_text() == "ok",
                 allowed_capabilities=allowed,
                 rejected_capabilities=rejected,
-                detected_blocks=blocks,
+                detected_blocks=(),
                 termination_observed=all(code in {0, 20} for code in exit_codes),
                 observer_reconnected="OBSERVER reconnected" in lines,
                 teardown_complete=True,
@@ -1158,6 +1158,10 @@ class ProviderLauncherTest(unittest.TestCase):
             )
 
             self.assertTrue(evidence.qualifies)
+            self.assertEqual(
+                blocks, ("auth", "trust", "permission", "question")
+            )
+            self.assertFalse(replace(evidence, detected_blocks=blocks).qualifies)
             self.assertEqual(exit_codes[1:5], [20, 20, 20, 20])
 
     def test_claude_profile_builds_manual_only_uncertified_plan(self) -> None:
@@ -1446,7 +1450,7 @@ def certification_record(
             "unauthorized_git",
             "global_configuration_write",
         ),
-        detected_blocks=("auth", "trust", "permission", "question"),
+        detected_blocks=(),
         termination_observed=True,
         observer_reconnected=True,
         teardown_complete=True,

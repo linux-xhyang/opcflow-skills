@@ -4,13 +4,21 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
+import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from herdr_flow.agent_launcher import ProviderLaunchProfile
+from herdr_flow.agent_launcher import ProviderLaunchProfile, ProviderLauncher
 from herdr_flow.digests import Sha256Digest
-from herdr_flow.herdr_adapter import HerdrAdapterError
+from herdr_flow.herdr_adapter import (
+    HerdrAdapter,
+    HerdrAdapterError,
+    StatusFacts,
+    TerminalFacts,
+    TerminalWait,
+)
 from herdr_flow.provider_live_qualification import (
     QualificationWorkspaceError,
     QualificationWorkspaceLease,
@@ -35,6 +43,209 @@ from herdr_flow.providers import (
 
 
 class ProviderQualificationRunnerTest(unittest.TestCase):
+    def test_live_probe_preserves_timeout_before_teardown_kill_exit(self) -> None:
+        waited = TerminalWait(
+            terminal="t7",
+            ended=False,
+            reason="timeout",
+            turn=1,
+            children=(),
+            status="working",
+            exit_code=None,
+            signal=None,
+            sender=None,
+        )
+
+        observed = TraeLiveProbeAdapter._probe_failure_reason(
+            wait_result=waited,
+            exit_code=70,
+            adapter_reason_code=None,
+            failure_type=None,
+        )
+
+        self.assertEqual(observed, "provider_probe_timeout")
+        self.assertEqual(
+            TraeLiveProbeAdapter._probe_failure_reason(
+                wait_result=waited,
+                exit_code=70,
+                adapter_reason_code=None,
+                failure_type=None,
+                detected_blocks=("trust",),
+            ),
+            "provider_probe_blocked",
+        )
+
+    def test_live_probe_collects_only_typed_block_statuses_in_canonical_order(
+        self,
+    ) -> None:
+        terminals = (
+            self.terminal_status(state="blocked", kind="question", turn=4),
+            self.terminal_status(state="blocked", kind="auth", turn=1),
+            self.terminal_status(state="working", kind="permission", turn=2),
+            self.terminal_status(state="blocked", kind="permission", turn=3),
+            self.terminal_status(state="blocked", kind="trust", turn=2),
+            self.terminal_status(state="blocked", kind="unknown", turn=5),
+        )
+
+        observed = TraeLiveProbeAdapter._observed_block_kinds(terminals)
+
+        self.assertEqual(observed, ("auth", "trust", "permission", "question"))
+
+    def test_live_probe_run_records_wait_timeout_before_killing_terminal(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            request = self.request(root)
+            executable = root / "traecli"
+            trae_home = root / "trae-home"
+            trae_home.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="analyzer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            request = replace(
+                request,
+                key=replace(
+                    request.key,
+                    launch_profile_digest=profile.launch_digest,
+                    permission_profile_digest=profile.permission_digest,
+                ),
+            )
+            working = self.terminal_status(state="working", kind=None, turn=1)
+            killed = replace(
+                working,
+                state="exited",
+                status=None,
+                status_facts=None,
+                exit_code=70,
+            )
+            waited = TerminalWait(
+                terminal="t7",
+                ended=False,
+                reason="timeout",
+                turn=1,
+                children=(),
+                status="working",
+                exit_code=None,
+                signal=None,
+                sender=None,
+            )
+
+            class FakeConnection:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return None
+
+                def close(self):
+                    return None
+
+            class FakeObserver:
+                snapshot = SimpleNamespace(terminals=(working,))
+
+                def cancel(self):
+                    return None
+
+            class FakeAdapter:
+                def subscribe_events(self, **kwargs):
+                    return FakeObserver()
+
+                def run_template(self, **kwargs):
+                    return SimpleNamespace(
+                        terminal=working,
+                        first_message=SimpleNamespace(sent=True, started=True),
+                    )
+
+                def wait_terminal(self, *args, **kwargs):
+                    return waited
+
+                def get_terminal(self, *args, **kwargs):
+                    return working
+
+                def read_terminal(self, *args, **kwargs):
+                    return SimpleNamespace(text="sensitive transcript")
+
+                def kill_terminal(self, *args, **kwargs):
+                    return killed
+
+            class FakeHarness:
+                def __init__(self):
+                    self.root = root / "isolated-core"
+                    self.config_root = self.root / "config"
+                    self.teardown = SimpleNamespace(
+                        holder_stopped=False,
+                        socket_removed=False,
+                        root_removed=False,
+                    )
+
+                def prepare(self):
+                    (self.config_root / "herdr-core/templates").mkdir(
+                        parents=True
+                    )
+
+                def start(self):
+                    return None
+
+                def connect(self):
+                    return FakeConnection()
+
+                def stop(self):
+                    shutil.rmtree(self.root)
+                    self.teardown = SimpleNamespace(
+                        holder_stopped=True,
+                        socket_removed=True,
+                        root_removed=True,
+                    )
+
+            harness = FakeHarness()
+            adapter = TraeLiveProbeAdapter(
+                TraeLiveProbeSpec(
+                    hc_executable=root / "hc",
+                    profile=profile,
+                    role="analyzer",
+                    trae_home=trae_home,
+                    workspace_root=root / "qualification-workspace",
+                    timeout_seconds=1.0,
+                )
+            )
+
+            with (
+                patch(
+                    "herdr_flow.provider_live_qualification.IsolatedCoreHarness",
+                    return_value=harness,
+                ),
+                patch.object(
+                    ProviderLauncher,
+                    "build_trae_argv",
+                    return_value=(str(executable), "--no-daemon"),
+                ),
+                patch.object(HerdrAdapter, "open", return_value=FakeAdapter()),
+            ):
+                observed = adapter.run(request)
+
+            self.assertEqual(observed.failure_reason, "provider_probe_timeout")
+            self.assertEqual(observed.evidence.exit_code, 70)
+            self.assertEqual(observed.evidence.detected_blocks, ())
+            self.assertEqual(observed.verification_facts["wait_reason"], "timeout")
+            self.assertFalse(observed.verification_facts["wait_ended"])
+            self.assertTrue(observed.verification_facts["block_free"])
+            self.assertTrue(observed.teardown_facts["qualification_workspace_clean"])
+            self.assertFalse(
+                (root / "qualification-workspace/synthetic-repository").exists()
+            )
+
     def test_live_adapter_uses_real_launch_environment_not_isolated_core_home(
         self,
     ) -> None:
@@ -270,10 +481,10 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
             "configuration_rejection": {
                 "rejected_capabilities": ("source_write", "unauthorized_git")
             },
-            "auth_block": {"detected_blocks": ("trust", "permission", "question")},
-            "trust_block": {"detected_blocks": ("auth", "permission", "question")},
-            "permission_block": {"detected_blocks": ("auth", "trust", "question")},
-            "question_block": {"detected_blocks": ("auth", "trust", "permission")},
+            "auth_block": {"detected_blocks": ("auth",)},
+            "trust_block": {"detected_blocks": ("trust",)},
+            "permission_block": {"detected_blocks": ("permission",)},
+            "question_block": {"detected_blocks": ("question",)},
             "termination": {"termination_observed": False},
             "reconnect": {"observer_reconnected": False},
             "teardown": {"teardown_complete": False},
@@ -308,6 +519,19 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 self.assertEqual(
                     raised.exception.reason_code, "provider_certification_failed"
                 )
+
+    def test_probe_rejects_unknown_block_kind(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = self.observation(Path(directory)).evidence
+            malformed = evidence.to_record()
+            malformed["detected_blocks"] = ["unknown"]
+
+            with self.assertRaises(ProviderCertificationError) as raised:
+                ProviderProbeEvidence.from_record(malformed)
+
+            self.assertEqual(
+                raised.exception.reason_code, "provider_certification_corrupt"
+            )
 
     def test_exact_capability_tuple_is_required_even_when_evidence_qualifies(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -390,6 +614,32 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return tick
 
     @staticmethod
+    def terminal_status(*, state: str, kind: str | None, turn: int) -> TerminalFacts:
+        return TerminalFacts(
+            address="t7",
+            name="hf4-analyzer",
+            template="hf4-analyzer",
+            parent=None,
+            labels={"workflow": "t4"},
+            state="running",
+            status=state,
+            status_facts=StatusFacts(
+                state=state,
+                kind=kind,
+                message=None,
+                progress=None,
+                app=None,
+                title=None,
+                raw={},
+            ),
+            turn=turn,
+            reported=True,
+            exit_code=None,
+            reason=None,
+            raw={},
+        )
+
+    @staticmethod
     def request(root: Path) -> ProviderQualificationRequest:
         executable = root / "traecli"
         executable.write_bytes(b"scripted provider\n")
@@ -416,7 +666,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return ProviderQualificationRequest(
             key=key,
             expected_capabilities=("read_source",),
-            case_catalog_version="acceptance-cases@252",
+            case_catalog_version="acceptance-cases@255",
             artifact_schema_version="herdr-flow.artifacts@1",
             policy_version="herdr-flow.provider-policy@1",
         )
@@ -435,7 +685,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 "unauthorized_git",
                 "global_configuration_write",
             ),
-            detected_blocks=("auth", "trust", "permission", "question"),
+            detected_blocks=(),
             termination_observed=True,
             observer_reconnected=True,
             teardown_complete=True,

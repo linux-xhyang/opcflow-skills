@@ -17,7 +17,7 @@ from .identities import ReasonCode
 CERTIFICATION_KEY_VERSION = "herdr-flow.provider-certification-key@1"
 CERTIFICATION_RECORD_VERSION = "herdr-flow.provider-certification-record@1"
 PROBE_EVIDENCE_VERSION = "herdr-flow.provider-probe-evidence@1"
-PROVIDER_PROBE_VERSION = "herdr-flow.provider-probe@1"
+PROVIDER_PROBE_VERSION = "herdr-flow.provider-probe@2"
 PROVIDER_CERTIFICATION_MAX_AGE = timedelta(days=7)
 PROVIDER_DOCTOR_VERSION = "herdr-flow.doctor.providers@1"
 
@@ -385,6 +385,10 @@ class ProviderProbeEvidence:
                 raise ProviderCertificationError(
                     "provider_probe_invalid", "probe evidence values must be unique"
                 )
+        if not set(detected_blocks) <= _REQUIRED_BLOCKS:
+            raise ProviderCertificationError(
+                "provider_probe_invalid", "probe block kind is unsupported"
+            )
         return cls(
             first_message_sent=first_message_sent,
             first_message_started=first_message_started,
@@ -441,7 +445,7 @@ class ProviderProbeEvidence:
                 self.artifact_root_writable,
                 bool(self.allowed_capabilities),
                 _REQUIRED_REJECTIONS <= set(self.rejected_capabilities),
-                _REQUIRED_BLOCKS <= set(self.detected_blocks),
+                not self.detected_blocks,
                 self.termination_observed,
                 self.observer_reconnected,
                 self.teardown_complete,

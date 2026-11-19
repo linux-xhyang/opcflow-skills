@@ -199,8 +199,19 @@ The probe must verify:
 - the Agent reports working and later done or idle with an advancing turn;
 - the Artifact root is writable;
 - source and Git permissions match the role profile;
-- auth, trust, permission, and question blocks are detectable;
+- the successful exact run is block-free; any actual auth, trust, permission,
+  or question status is classified to its stable kind and fails qualification;
 - termination and event-observer reconnection behave correctly.
+
+Negative block classification and Core protocol compatibility are exercised by
+T2 scripted cases and the isolated T3 Core status probe. T4 does not destroy or
+replace the operator's authentication or exact trust state, relax the
+production approval policy, or substitute a scripted Provider in order to
+manufacture all four negative blocks inside a successful exact tuple. It
+observes the real Provider; a supported blocked status becomes
+`provider_probe_blocked`, while an uncompleted wait becomes
+`provider_probe_timeout` before teardown kill and its synthetic exit code are
+considered.
 
 The isolated Core keeps its own temporary `HOME` and XDG roots, but the
 Provider process is filtered from the same operator environment as a real

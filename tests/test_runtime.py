@@ -65,7 +65,7 @@ def _provider_certification(
             "unauthorized_git",
             "global_configuration_write",
         ),
-        detected_blocks=("auth", "trust", "permission", "question"),
+        detected_blocks=(),
         termination_observed=True,
         observer_reconnected=True,
         teardown_complete=True,

@@ -158,8 +158,16 @@ capability shape verifies:
 - allowed Artifact, scratch, source, generated, and Git operations;
 - rejection of forbidden source writes, Git operations, and global
   configuration mutation;
-- detection of auth, trust, permission, and question blocks;
+- a block-free successful Provider run, with any actual auth, trust,
+  permission, or question status classified and failed closed;
 - termination and observer reconnection while the Provider is active.
+
+The four negative block classifications are protocol compatibility cases in
+T2/T3. T4 must not mutate operator authentication/trust or change the exact
+approval profile merely to force mutually exclusive negative states into a
+successful tuple. A terminal wait timeout is recorded as
+`provider_probe_timeout` before teardown kill supplies any exit code; an
+observed typed block is recorded as `provider_probe_blocked`.
 
 TRAE CLI is eligible for automatic Stages only after its exact tuples pass.
 Claude or any other Provider remains manual-only until its own exact tuples
