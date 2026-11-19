@@ -230,3 +230,4 @@ produces `human_required`.
 
 The Coordinator does not automatically reset, delete, or overwrite the
 violation because the affected state may include pre-existing user work.
+

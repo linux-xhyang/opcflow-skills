@@ -340,3 +340,4 @@ Migration and deployment behavior for inactive or resumed Runs follows the
 The Review and Test rows are evaluated within a fingerprint-bound Validation
 Cohort. Their combined transition, environment retry, feedback bundle, and
 bounded repair loop follow the Bug-loop concurrency contract.
+

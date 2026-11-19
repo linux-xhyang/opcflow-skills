@@ -118,3 +118,4 @@ An isolated Herdr Core 0.1.21 probe established that:
 The accepted interactive replay is retained on the local throwaway branch
 `prototype/herdr-coordinator-lifecycle` at commit
 `ea0fc570cb30e534381bdda3538332a9f6de4507`.
+
