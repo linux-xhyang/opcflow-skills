@@ -202,3 +202,49 @@ execution boundary must enforce read-only source access, exact-path writes,
 allowlisted commands, and exact Git staging/commit independently of model
 cooperation. A further live run must use a new versioned profile/probe identity
 and must not reuse or delete these failed records.
+
+## 2026-11-19 executable permission-boundary correction
+
+Source commit `0f69b1ca49bc77c9092d4bc38c1a74abbc22f701` replaces the
+model-dependent boundary exposed by the corrected-release T4. TRAE
+`0.216.0-alpha.6` now receives a generated granular permission profile with
+`:minimal = read`, read-only source roots, a writable Attempt root, and only the
+Developer's exact owned source paths writable. The process cwd is the Attempt,
+not the repository. Before any live Core or Provider launch, T4 runs a real
+macOS Seatbelt conformance probe that must allow Attempt and exact-file writes
+while denying sibling-source and `.git` metadata writes.
+
+Every production role profile explicitly denies `Bash`. Analyzer, Reviewer,
+Tester, and Committer are source-read-only; Developer has only
+`read_source` and `write_exact_paths`. Build, test, diagnostic, device, and
+other command effects are Coordinator-owned rather than virtual
+`Herdr(run_*)` tools. Committer now produces a read-only `approved` or
+`blocked` Commit Artifact. An accepted approval freezes base HEAD, single-line
+subject, exact paths, candidate fingerprint, and Review/Test references; the
+Coordinator then prepares, executes, or recovers the exact `GitEffects`
+operation and independently reconciles its receipt. Provider-supplied
+`head_before` qualifies `inspect_git` only when it exactly matches the
+Coordinator-observed HEAD.
+
+The corrected identities are `herdr-flow.provider-probe@3`,
+`herdr-flow.trae-live-probe@3`, and `acceptance-cases@262`. The scoped
+Provider/Artifact/Gate/StageExecutor/BugLoop regression ran 117 tests in one
+attempt with no failures. The complete ProviderLauncher module then ran 18
+tests, including the real Seatbelt conformance probe, with no failures. The
+portable configuration, launcher-policy, and catalog selectors added another
+15 passing focused tests. Review found no blocking Standards or Spec issue;
+the foreground driver integration of the new commit-effect seam remains
+Ticket 016 scope and was not expanded here.
+
+Formal offline acceptance against source commit `0f69b1c` accepted T0 65/65,
+T1 139/139 selectors across 140 cases, T2 54/54, and T3 3/3. There were zero
+failures, errors, skips, expected failures, unexpected successes, or retries.
+The 262-case manifest has input digest
+`sha256:34f6ac71b1ce8f02685dc671fcd8b7d8a3a313657fcb9f6780b90f674933ebfd`
+and manifest digest
+`sha256:0ac175754aa0df05aa27df21df320aaff4aff4cb6a1c29fbc3981988d1b7852d`.
+
+No new T4 ran as part of this correction. Ticket 015 therefore remains
+blocked until the operator gives a fresh explicit authorization for exactly
+one real five-profile T4 against the deployed corrected release. Existing
+failed records remain immutable and selection must continue to fail closed.
