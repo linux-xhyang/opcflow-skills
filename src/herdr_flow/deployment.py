@@ -266,6 +266,7 @@ class OfflineReleaseBuilder:
             [
                 uv,
                 "venv",
+                "--relocatable",
                 "--python",
                 sys.executable,
                 "--no-python-downloads",

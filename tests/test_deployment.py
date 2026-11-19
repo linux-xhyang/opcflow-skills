@@ -910,11 +910,17 @@ class OfflineReleaseBuilderTest(unittest.TestCase):
             destination.mkdir()
 
             OfflineReleaseBuilder().materialize(plan, destination)
+            relocated = root / "published-release"
+            os.replace(destination, relocated)
+            runtime_environment = os.environ.copy()
+            runtime_environment.pop("PYTHONHOME", None)
+            runtime_environment.pop("PYTHONPATH", None)
+            runtime_environment["PYTHONDONTWRITEBYTECODE"] = "1"
 
             result = subprocess.run(
-                [str(destination / "venv" / "bin" / "herdr-flow"), "--version", "--json"],
+                [str(relocated / "venv" / "bin" / "herdr-flow"), "--version", "--json"],
                 cwd=root,
-                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                env=runtime_environment,
                 capture_output=True,
                 check=False,
                 text=True,
@@ -924,7 +930,7 @@ class OfflineReleaseBuilderTest(unittest.TestCase):
             self.assertEqual(payload["build_digest"], plan.release_digest)
             self.assertEqual(payload["release_kind"], "development")
             self.assertEqual(payload["source_revision"], "a" * 40)
-            self.assertTrue((destination / "config" / "herdr-flow" / "providers.yaml").is_file())
+            self.assertTrue((relocated / "config" / "herdr-flow" / "providers.yaml").is_file())
 
 
 def templates_source_files(template_root: Path) -> tuple[Path, ...]:
