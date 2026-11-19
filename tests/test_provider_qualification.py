@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from herdr_flow.digests import Sha256Digest
 from herdr_flow.provider_qualification import (
@@ -22,6 +23,25 @@ from herdr_flow.providers import (
 
 
 class ProviderQualificationRunnerTest(unittest.TestCase):
+    def test_installed_qualification_finds_release_from_relocatable_launcher(
+        self,
+    ) -> None:
+        from herdr_flow.cli import _qualification_release_root
+
+        with tempfile.TemporaryDirectory() as directory:
+            release = Path(directory) / "release"
+            launcher = release / "venv/bin/herdr-flow"
+            providers = release / "config/herdr-flow/providers.yaml"
+            launcher.parent.mkdir(parents=True)
+            providers.parent.mkdir(parents=True)
+            launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            providers.write_text("schema_version: fixture\n", encoding="utf-8")
+
+            with patch("sys.argv", [str(launcher)]):
+                observed = _qualification_release_root()
+
+            self.assertEqual(observed, release.resolve())
+
     def test_complete_exact_observation_is_recorded_as_pass(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -209,7 +229,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return ProviderQualificationRequest(
             key=key,
             expected_capabilities=("read_source",),
-            case_catalog_version="acceptance-cases@246",
+            case_catalog_version="acceptance-cases@247",
             artifact_schema_version="herdr-flow.artifacts@1",
             policy_version="herdr-flow.provider-policy@1",
         )

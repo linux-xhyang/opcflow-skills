@@ -28,7 +28,7 @@ class AcceptanceCatalogTest(unittest.TestCase):
         catalog = AcceptanceCatalog.load(REPO_ROOT / "tests" / "acceptance-cases.json")
 
         self.assertEqual(catalog.schema, "herdr-flow.acceptance-catalog@1")
-        self.assertEqual(len(catalog.cases), 246)
+        self.assertEqual(len(catalog.cases), 247)
         self.assertEqual(
             frozenset(catalog.stable_reason_codes), BUG_ESCALATION_REASON_CODES
         )

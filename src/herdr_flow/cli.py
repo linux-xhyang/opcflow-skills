@@ -923,12 +923,14 @@ def _main(argv: Sequence[str] | None = None) -> int:
 
 
 def _qualification_release_root() -> Path:
-    installed = Path(sys.executable).resolve().parents[2]
-    if (installed / "config" / "herdr-flow" / "providers.yaml").is_file():
-        return installed
-    checkout = Path(__file__).resolve().parents[2]
-    if (checkout / "config" / "herdr-flow" / "providers.yaml").is_file():
-        return checkout
+    candidates = (
+        Path(sys.argv[0]).resolve(),
+        Path(__file__).resolve(),
+    )
+    for candidate in candidates:
+        for parent in candidate.parents:
+            if (parent / "config" / "herdr-flow" / "providers.yaml").is_file():
+                return parent
     raise FileNotFoundError("portable Provider configuration is unavailable")
 
 

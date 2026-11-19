@@ -1514,6 +1514,22 @@
       "teardown_assertions": ["no stale pass selected"]
     },
     {
+      "id": "PROVIDER-QUALIFY-005",
+      "tier": "T1",
+      "contract": "DEPLOYMENT_OPERABILITY.md#installation-layout",
+      "invariant": "An installed qualification command locates release-owned configuration from its relocatable launcher rather than the external uv interpreter target.",
+      "seam": "cli._qualification_release_root",
+      "test": "tests.test_provider_qualification.ProviderQualificationRunnerTest.test_installed_qualification_finds_release_from_relocatable_launcher",
+      "fixture": "release launcher whose interpreter may resolve outside the release",
+      "scripted_inputs": ["launcher path", "release-owned Provider configuration"],
+      "clock": "not_applicable",
+      "id_source": "resolved release root",
+      "property_seed": null,
+      "expected": {"state": "release configuration located", "gate": "provider qualification preflight", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0},
+      "required_evidence": ["launcher ancestry selected", "external interpreter ignored"],
+      "teardown_assertions": ["temporary release removed"]
+    },
+    {
       "id": "PROVIDER-LAUNCH-004",
       "tier": "T2",
       "contract": "TEST_ACCEPTANCE.md#qualification-records-and-freshness",
