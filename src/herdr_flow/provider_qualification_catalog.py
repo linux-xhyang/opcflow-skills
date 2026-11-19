@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import shutil
 import subprocess
+import tomllib
 from typing import Iterable
 
 from .agent_launcher import ProviderLaunchProfile, ProviderRuntimeFacts
@@ -24,10 +25,16 @@ from .providers import (
 
 
 QUALIFICATION_CATALOG_VERSION = "herdr-flow.provider-qualification-catalog@1"
-QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@249"
+QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@252"
 QUALIFICATION_ARTIFACT_SCHEMA_VERSION = "herdr-flow.artifacts@1"
 QUALIFICATION_POLICY_VERSION = "herdr-flow.provider-policy@1"
 _ROLES = ("analyzer", "developer", "reviewer", "tester", "committer")
+
+
+class ProviderQualificationCatalogError(RuntimeError):
+    def __init__(self, reason_code: str, message: str) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +70,17 @@ def qualify_configured_trae_profiles(
     store = ProviderCertificationStore(certification_root)
     runner = ProviderQualificationRunner(store)
     results: list[ConfiguredQualificationResult] = []
+    qualification_workspace = (
+        certification_root.resolve(strict=False).parent / "qualification-workspace"
+    )
+    if _workspace_trust_level(
+        trae_home=trae_home,
+        qualification_workspace=qualification_workspace,
+    ) != "trusted":
+        raise ProviderQualificationCatalogError(
+            "provider_workspace_untrusted",
+            "the exact Provider qualification workspace is not trusted",
+        )
 
     for role in _ROLES:
         resolved = resolve_role_profile(catalog, role=role)
@@ -78,6 +96,7 @@ def qualify_configured_trae_profiles(
             local_root,
             trae_home=trae_home,
             launch_profile=resolved.launch_profile,
+            qualification_workspace=qualification_workspace,
         )
         profile = ProviderLaunchProfile(
             provider=resolved.provider,
@@ -138,6 +157,7 @@ def qualify_configured_trae_profiles(
                     profile=profile,
                     role=role,
                     trae_home=trae_home,
+                    workspace_root=qualification_workspace,
                 )
             ),
         )
@@ -218,6 +238,7 @@ def _local_override_digest(
     *,
     trae_home: Path,
     launch_profile: str,
+    qualification_workspace: Path,
 ) -> Sha256Digest:
     provider_override = local_root / "providers.local.yaml"
     native_profile = trae_home / f"{launch_profile}.traecli.toml"
@@ -234,5 +255,44 @@ def _local_override_digest(
             "provider_override_digest": file_digest(provider_override),
             "native_profile": launch_profile,
             "native_profile_digest": file_digest(native_profile),
+            "workspace_trust_digest": str(
+                canonical_sha256(
+                    {
+                        "repository": str(
+                            qualification_workspace.resolve(strict=False)
+                            / "synthetic-repository"
+                        ),
+                        "trust_level": _workspace_trust_level(
+                            trae_home=trae_home,
+                            qualification_workspace=qualification_workspace,
+                        ),
+                    }
+                )
+            ),
         }
     )
+
+
+def _workspace_trust_level(
+    *,
+    trae_home: Path,
+    qualification_workspace: Path,
+) -> str:
+    base_config = trae_home / "traecli.toml"
+    try:
+        document = tomllib.loads(base_config.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "absent"
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return "invalid"
+    projects = document.get("projects")
+    if not isinstance(projects, dict):
+        return "absent"
+    repository = str(
+        qualification_workspace.resolve(strict=False) / "synthetic-repository"
+    )
+    project = projects.get(repository)
+    if not isinstance(project, dict):
+        return "absent"
+    trust_level = project.get("trust_level")
+    return trust_level if isinstance(trust_level, str) else "invalid"

@@ -145,8 +145,12 @@ The certification key contains:
 - OS and architecture;
 - probe-suite version.
 
-The probe uses a synthetic Git repository and Attempt root inside the isolated
-Core. Each distinct read-only, Developer, Tester, and Git-only Committer
+The probe uses a fixed, private, process-locked qualification workspace. Its
+exact synthetic Git root must already be trusted by the operator; `/tmp`, the
+operator home, and real Project repositories are never implicitly trusted.
+The isolated Core remains separate, and the synthetic repository and Attempt
+root are removed after every probe before the workspace lock is released. Each
+distinct read-only, Developer, Tester, and Git-only Committer
 capability shape verifies:
 
 - first-message delivery;

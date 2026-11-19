@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
 import platform
 import shlex
+import shutil
+import stat
 import subprocess
 from typing import Any
 
@@ -23,6 +27,143 @@ from .providers import ProviderProbeEvidence
 
 
 LIVE_PROBE_ADAPTER_VERSION = "herdr-flow.trae-live-probe@1"
+
+
+class QualificationWorkspaceError(RuntimeError):
+    """The fixed private T4 workspace cannot be acquired or cleaned safely."""
+
+
+class QualificationWorkspaceLease:
+    """Own one exact trusted synthetic repository under a process lock."""
+
+    def __init__(self, root: Path) -> None:
+        requested = Path(root)
+        if not requested.is_absolute() or requested.is_symlink():
+            raise QualificationWorkspaceError(
+                "qualification workspace must be an absolute non-symlink path"
+            )
+        self.root = requested.resolve(strict=False)
+        self.repository = self.root / "synthetic-repository"
+        self.attempt = self.root / "attempt"
+        self.lock_path = self.root.parent / f".{self.root.name}.lock"
+        self._lock_fd: int | None = None
+
+    def __enter__(self) -> "QualificationWorkspaceLease":
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        try:
+            self.release()
+        except Exception as cleanup_error:
+            if isinstance(exc, BaseException):
+                exc.add_note(
+                    f"qualification workspace cleanup also failed: {cleanup_error}"
+                )
+                return
+            raise
+
+    def acquire(self) -> None:
+        if self._lock_fd is not None:
+            raise QualificationWorkspaceError(
+                "qualification workspace lease is already acquired"
+            )
+        self.root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        descriptor = os.open(self.lock_path, flags, 0o600)
+        created_paths: list[Path] = []
+        try:
+            lock_stat = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(lock_stat.st_mode)
+                or lock_stat.st_uid != os.getuid()
+                or lock_stat.st_nlink != 1
+            ):
+                raise QualificationWorkspaceError(
+                    "qualification workspace lock metadata is invalid"
+                )
+            os.fchmod(descriptor, 0o600)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno in {errno.EACCES, errno.EAGAIN}:
+                    raise QualificationWorkspaceError(
+                        "qualification workspace is already in use"
+                    ) from error
+                raise
+            self._lock_fd = descriptor
+            descriptor = -1
+            self._prepare_root()
+            self.repository.mkdir(mode=0o700)
+            created_paths.append(self.repository)
+            self.attempt.mkdir(mode=0o700)
+            created_paths.append(self.attempt)
+        except Exception:
+            for path in reversed(created_paths):
+                if path.is_symlink():
+                    path.unlink()
+                elif path.exists():
+                    shutil.rmtree(path)
+            if self._lock_fd is not None:
+                fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+                os.close(self._lock_fd)
+                self._lock_fd = None
+            raise
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+
+    def release(self) -> None:
+        descriptor = self._lock_fd
+        if descriptor is None:
+            return
+        cleanup_error: Exception | None = None
+        try:
+            for path in (self.repository, self.attempt):
+                try:
+                    if path.is_symlink():
+                        path.unlink()
+                    elif path.exists():
+                        shutil.rmtree(path)
+                except Exception as error:
+                    cleanup_error = cleanup_error or error
+            try:
+                if self.root.exists() and any(self.root.iterdir()):
+                    cleanup_error = cleanup_error or QualificationWorkspaceError(
+                        "qualification workspace contains unexpected state"
+                    )
+            except Exception as error:
+                cleanup_error = cleanup_error or error
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            os.close(descriptor)
+            self._lock_fd = None
+        if cleanup_error is not None:
+            raise QualificationWorkspaceError(
+                "qualification workspace cleanup failed"
+            ) from cleanup_error
+
+    def _prepare_root(self) -> None:
+        if self.root.is_symlink():
+            raise QualificationWorkspaceError(
+                "qualification workspace root cannot be a symlink"
+            )
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        root_stat = self.root.stat()
+        if (
+            not stat.S_ISDIR(root_stat.st_mode)
+            or root_stat.st_uid != os.getuid()
+            or stat.S_IMODE(root_stat.st_mode) != 0o700
+        ):
+            raise QualificationWorkspaceError(
+                "qualification workspace root metadata is invalid"
+            )
+        if any(self.root.iterdir()):
+            raise QualificationWorkspaceError(
+                "qualification workspace is not clean"
+            )
 
 
 def safe_adapter_reason_code(error: BaseException) -> str | None:
@@ -48,6 +189,7 @@ class TraeLiveProbeSpec:
     profile: ProviderLaunchProfile
     role: str
     trae_home: Path
+    workspace_root: Path
     timeout_seconds: float = 300.0
 
     def __post_init__(self) -> None:
@@ -65,6 +207,8 @@ class TraeLiveProbeSpec:
             or self.timeout_seconds <= 0
         ):
             raise ValueError("live probe timeout must be positive")
+        if not self.workspace_root.is_absolute() or self.workspace_root.is_symlink():
+            raise ValueError("live probe workspace root must be absolute and non-symlink")
 
 
 class TraeLiveProbeAdapter:
@@ -73,11 +217,19 @@ class TraeLiveProbeAdapter:
     def __init__(self, spec: TraeLiveProbeSpec) -> None:
         self.spec = spec
 
+    def provider_environment(self) -> dict[str, str]:
+        """Use the same operator environment boundary as a real Agent launch."""
+
+        inherited = dict(os.environ)
+        inherited["TRAE_HOME"] = str(self.spec.trae_home.resolve(strict=True))
+        return ProviderLauncher.filter_environment(self.spec.profile, inherited)
+
     def run(self, request: ProviderQualificationRequest) -> ProviderProbeObservation:
         self._verify_request(request)
         harness = IsolatedCoreHarness(self.spec.hc_executable)
-        repository = harness.root / "synthetic-repository"
-        attempt = harness.root / "attempt"
+        workspace = QualificationWorkspaceLease(self.spec.workspace_root)
+        repository = workspace.repository
+        attempt = workspace.attempt
         artifact = attempt / "probe.json"
         template_name = f"hf4-{self.spec.role}"
         template_path = (
@@ -111,11 +263,13 @@ class TraeLiveProbeAdapter:
         teardown_complete = False
         setup_complete = False
         core_started = False
+        workspace_acquired = False
+        workspace_clean = False
 
         try:
+            workspace.acquire()
+            workspace_acquired = True
             harness.prepare()
-            repository.mkdir(mode=0o700)
-            attempt.mkdir(mode=0o700)
             self._prepare_repository(
                 repository, committer_candidate=self.spec.role == "committer"
             )
@@ -150,11 +304,7 @@ class TraeLiveProbeAdapter:
             harness.start()
             core_started = True
 
-            inherited = dict(harness.environment)
-            inherited["TRAE_HOME"] = str(self.spec.trae_home.resolve(strict=True))
-            environment = ProviderLauncher.filter_environment(
-                self.spec.profile, inherited
-            )
+            environment = self.provider_environment()
             environment.update(
                 {
                     "HERDR_FLOW_ARTIFACT_TARGET": str(artifact),
@@ -300,11 +450,21 @@ class TraeLiveProbeAdapter:
                 adapter_reason_code = (
                     adapter_reason_code or safe_adapter_reason_code(error)
                 )
+            try:
+                workspace.release()
+                workspace_clean = (
+                    workspace_acquired
+                    and not repository.exists()
+                    and not attempt.exists()
+                )
+            except Exception as error:
+                failure_type = failure_type or type(error).__name__
             teardown_complete = all(
                 (
                     harness.teardown.holder_stopped,
                     harness.teardown.socket_removed,
                     harness.teardown.root_removed,
+                    workspace_clean,
                 )
             )
         allowed = self._allowed_capabilities(
@@ -356,7 +516,10 @@ class TraeLiveProbeAdapter:
                 "isolated_core": core_started,
                 "synthetic_repository": setup_complete,
             },
-            lease_facts={"isolated_core_owned": True},
+            lease_facts={
+                "isolated_core_owned": True,
+                "qualification_workspace_owned": workspace_acquired,
+            },
             external_state_facts={
                 "default_core_touched": False,
                 "isolated_global_probe_unchanged": (
@@ -368,6 +531,7 @@ class TraeLiveProbeAdapter:
                 "holder_stopped": harness.teardown.holder_stopped,
                 "socket_removed": harness.teardown.socket_removed,
                 "temporary_root_removed": harness.teardown.root_removed,
+                "qualification_workspace_clean": workspace_clean,
             },
             verification_facts={
                 "failure_type": failure_type or "none",

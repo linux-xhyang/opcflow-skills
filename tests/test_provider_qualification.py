@@ -2,14 +2,20 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from herdr_flow.agent_launcher import ProviderLaunchProfile
 from herdr_flow.digests import Sha256Digest
 from herdr_flow.herdr_adapter import HerdrAdapterError
 from herdr_flow.provider_live_qualification import (
+    QualificationWorkspaceError,
+    QualificationWorkspaceLease,
+    TraeLiveProbeAdapter,
+    TraeLiveProbeSpec,
     safe_adapter_reason_code,
     safe_first_message_facts,
 )
@@ -29,6 +35,58 @@ from herdr_flow.providers import (
 
 
 class ProviderQualificationRunnerTest(unittest.TestCase):
+    def test_live_adapter_uses_real_launch_environment_not_isolated_core_home(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"fixture\n")
+            trae_home = root / "trae-home"
+            trae_home.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="analyzer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            adapter = TraeLiveProbeAdapter(
+                TraeLiveProbeSpec(
+                    hc_executable=root / "hc",
+                    profile=profile,
+                    role="analyzer",
+                    trae_home=trae_home,
+                    workspace_root=root / "qualification-workspace",
+                )
+            )
+            operator_environment = {
+                "HOME": "/operator/home",
+                "PATH": "/operator/bin",
+                "XDG_CONFIG_HOME": "/operator/config",
+                "XDG_STATE_HOME": "/operator/state",
+                "UNRELATED_SECRET": "must-not-pass",
+            }
+
+            with patch.dict(os.environ, operator_environment, clear=True):
+                observed = adapter.provider_environment()
+
+            self.assertEqual(observed["HOME"], "/operator/home")
+            self.assertEqual(observed["PATH"], "/operator/bin")
+            self.assertEqual(observed["XDG_CONFIG_HOME"], "/operator/config")
+            self.assertEqual(observed["XDG_STATE_HOME"], "/operator/state")
+            self.assertEqual(observed["TRAE_HOME"], str(trae_home.resolve()))
+            self.assertEqual(observed["TERM"], "xterm-256color")
+            self.assertEqual(observed["COLORTERM"], "truecolor")
+            self.assertNotIn("UNRELATED_SECRET", observed)
+
     def test_native_trae_profile_bytes_change_local_override_key_digest(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -41,6 +99,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 local_root,
                 trae_home=trae_home,
                 launch_profile="embedded-herdr",
+                qualification_workspace=root / "qualification-workspace",
             )
             profile = trae_home / "embedded-herdr.traecli.toml"
             profile.write_text("features = {}\n", encoding="utf-8")
@@ -48,15 +107,81 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 local_root,
                 trae_home=trae_home,
                 launch_profile="embedded-herdr",
+                qualification_workspace=root / "qualification-workspace",
             )
             profile.write_text("model = \"fixture\"\n", encoding="utf-8")
             changed = _local_override_digest(
                 local_root,
                 trae_home=trae_home,
                 launch_profile="embedded-herdr",
+                qualification_workspace=root / "qualification-workspace",
             )
 
             self.assertEqual(len({absent, present, changed}), 3)
+
+    def test_workspace_trust_changes_local_override_key_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local_root = root / "herdr-flow"
+            trae_home = root / "trae"
+            workspace = root / "qualification-workspace"
+            local_root.mkdir()
+            trae_home.mkdir()
+            repository = workspace.resolve() / "synthetic-repository"
+
+            absent = _local_override_digest(
+                local_root,
+                trae_home=trae_home,
+                launch_profile="embedded-herdr",
+                qualification_workspace=workspace,
+            )
+            base_config = trae_home / "traecli.toml"
+            base_config.write_text(
+                f'[projects."{repository}"]\ntrust_level = "trusted"\n',
+                encoding="utf-8",
+            )
+            trusted = _local_override_digest(
+                local_root,
+                trae_home=trae_home,
+                launch_profile="embedded-herdr",
+                qualification_workspace=workspace,
+            )
+            base_config.write_text(
+                f'[projects."{repository}"]\ntrust_level = "untrusted"\n',
+                encoding="utf-8",
+            )
+            untrusted = _local_override_digest(
+                local_root,
+                trae_home=trae_home,
+                launch_profile="embedded-herdr",
+                qualification_workspace=workspace,
+            )
+
+            self.assertEqual(len({absent, trusted, untrusted}), 3)
+
+    def test_qualification_workspace_is_private_locked_and_cleaned(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "qualification-workspace"
+            first = QualificationWorkspaceLease(workspace)
+            first.acquire()
+            try:
+                self.assertEqual(workspace.stat().st_mode & 0o777, 0o700)
+                self.assertTrue(first.repository.is_dir())
+                self.assertTrue(first.attempt.is_dir())
+                (first.repository / "owned.txt").write_text(
+                    "owned\n", encoding="utf-8"
+                )
+                second = QualificationWorkspaceLease(workspace)
+                with self.assertRaises(QualificationWorkspaceError):
+                    second.acquire()
+            finally:
+                first.release()
+
+            self.assertTrue(workspace.is_dir())
+            self.assertFalse(first.repository.exists())
+            self.assertFalse(first.attempt.exists())
+            with QualificationWorkspaceLease(workspace) as reacquired:
+                self.assertTrue(reacquired.repository.is_dir())
 
     def test_live_adapter_retains_only_stable_herdr_failure_reason(self) -> None:
         marker = "sensitive-provider-output-must-not-be-retained"
@@ -291,7 +416,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return ProviderQualificationRequest(
             key=key,
             expected_capabilities=("read_source",),
-            case_catalog_version="acceptance-cases@249",
+            case_catalog_version="acceptance-cases@252",
             artifact_schema_version="herdr-flow.artifacts@1",
             policy_version="herdr-flow.provider-policy@1",
         )

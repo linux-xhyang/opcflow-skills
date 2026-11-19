@@ -202,6 +202,23 @@ The probe must verify:
 - auth, trust, permission, and question blocks are detectable;
 - termination and event-observer reconnection behave correctly.
 
+The isolated Core keeps its own temporary `HOME` and XDG roots, but the
+Provider process is filtered from the same operator environment as a real
+Agent launch. Replacing the Provider's `HOME` or XDG roots with the Core's
+temporary roots would hide the native authentication and workspace-trust
+configuration and would not certify the launch used by a Run. Only names from
+the credential-minimal environment allowlist are forwarded; environment values
+never enter certification records.
+
+TRAE workspace trust is fail-closed. T4 uses exactly one fixed private Git root
+at `<state>/herdr-flow/qualification-workspace/synthetic-repository`; it never
+trusts `/tmp`, the operator home, or a real Project repository on behalf of the
+operator. The exact root must already be `trusted` in the operator base TRAE
+configuration. A digest of only that trust fact participates in the local
+override key; other base configuration values are neither retained nor
+recorded. The containing workspace is `0700`, process-locked, and its synthetic
+repository and Attempt directory are removed before the lock is released.
+
 A version, path, or profile change invalidates the certification. Workflow
 start fails with a provider-readiness error until the new tuple passes.
 The executable is rehashed before readiness, after readiness, and immediately
