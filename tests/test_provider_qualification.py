@@ -9,7 +9,10 @@ from unittest.mock import patch
 
 from herdr_flow.digests import Sha256Digest
 from herdr_flow.herdr_adapter import HerdrAdapterError
-from herdr_flow.provider_live_qualification import safe_adapter_reason_code
+from herdr_flow.provider_live_qualification import (
+    safe_adapter_reason_code,
+    safe_first_message_facts,
+)
 from herdr_flow.provider_qualification_catalog import _local_override_digest
 from herdr_flow.provider_qualification import (
     ProviderProbeObservation,
@@ -57,13 +60,30 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
 
     def test_live_adapter_retains_only_stable_herdr_failure_reason(self) -> None:
         marker = "sensitive-provider-output-must-not-be-retained"
-        error = HerdrAdapterError("first_message_not_sent", marker)
+        error = HerdrAdapterError(
+            "first_message_not_sent",
+            marker,
+            facts={
+                "address": "t7",
+                "first_message": {
+                    "sent": True,
+                    "started": False,
+                    "turn": 3,
+                    "reason": marker,
+                },
+            },
+        )
 
         observed = safe_adapter_reason_code(error)
 
         self.assertEqual(observed, "first_message_not_sent")
         self.assertNotIn(marker, observed)
+        self.assertEqual(safe_first_message_facts(error), (True, False))
         self.assertIsNone(safe_adapter_reason_code(RuntimeError(marker)))
+        self.assertEqual(
+            safe_first_message_facts(RuntimeError("sensitive screen text")),
+            (False, False),
+        )
 
     def test_installed_qualification_finds_release_from_relocatable_launcher(
         self,

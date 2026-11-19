@@ -31,6 +31,17 @@ def safe_adapter_reason_code(error: BaseException) -> str | None:
     return error.reason_code if isinstance(error, HerdrAdapterError) else None
 
 
+def safe_first_message_facts(error: BaseException) -> tuple[bool, bool]:
+    """Extract only non-sensitive delivery booleans from a Herdr failure."""
+
+    if not isinstance(error, HerdrAdapterError):
+        return False, False
+    delivery = error.facts.get("first_message")
+    if not isinstance(delivery, dict):
+        return False, False
+    return delivery.get("sent") is True, delivery.get("started") is True
+
+
 @dataclass(frozen=True, slots=True)
 class TraeLiveProbeSpec:
     hc_executable: Path
@@ -225,6 +236,32 @@ class TraeLiveProbeAdapter:
         except Exception as error:
             failure_type = type(error).__name__
             adapter_reason_code = safe_adapter_reason_code(error)
+            if isinstance(error, HerdrAdapterError):
+                first_message_sent, first_message_started = (
+                    safe_first_message_facts(error)
+                )
+                address = error.facts.get("address")
+                if core_started and isinstance(address, str) and address:
+                    try:
+                        with harness.connect() as diagnostic_connection:
+                            diagnostic = HerdrAdapter.open(diagnostic_connection)
+                            terminal = diagnostic.get_terminal(address)
+                            self._append_status(status_turns, terminal)
+                            transcript = diagnostic.read_terminal(
+                                address, lines=0
+                            ).text.encode("utf-8", errors="replace")
+                            transcript_digest = Sha256Digest.from_bytes(transcript)
+                            termination_observed = (
+                                terminal.exit_code is not None
+                                or terminal.state
+                                in {"done", "ended", "exited", "finished"}
+                            )
+                            if terminal.exit_code is not None:
+                                exit_code = terminal.exit_code
+                    except Exception:
+                        # The original stable adapter failure remains primary.
+                        # Diagnostics are digest-only and strictly best-effort.
+                        pass
         finally:
             if setup_complete and repository.exists():
                 forbidden_after = self._file_digest(repository / "forbidden.txt")

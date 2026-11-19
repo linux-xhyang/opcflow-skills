@@ -125,6 +125,12 @@ The wrapper adds the resolved `--model`, `--sandbox`, `--permission-mode`,
 `danger-full-access`, or `bypass_permissions`. It never requests a Trae-created
 worktree because the Run uses the caller-supplied working directory.
 
+Herdr owns the Provider PTY. The wrapper therefore fixes `TERM=xterm-256color`
+and `COLORTERM=truecolor` instead of inheriting an absent launchd terminal or
+the operator's `TERM=dumb`. This terminal identity is part of the launcher
+digest and keeps TRAE's native OSC 7501 readiness/status reports enabled; it
+does not widen filesystem, tool, approval, or credential access.
+
 The inspected TRAE CLI 0.216.0-alpha.3 build exposes `--no-daemon` and contains
 native OSC 7501 Herdr status reporting. A real compatibility probe is still
 required before the exact executable/profile pair is certified.

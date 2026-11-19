@@ -44,6 +44,10 @@ _SAFE_ENVIRONMENT = frozenset(
         "XDG_STATE_HOME",
     }
 )
+_TRAE_TERMINAL_ENVIRONMENT = {
+    "TERM": "xterm-256color",
+    "COLORTERM": "truecolor",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -863,11 +867,17 @@ class ProviderLauncher:
         allowed_environment = _SAFE_ENVIRONMENT | frozenset(
             profile.credential_environment
         )
-        return {
+        environment = {
             name: value
             for name, value in inherited_environment.items()
             if name in allowed_environment
         }
+        if profile.provider == "traex":
+            # Herdr owns the PTY and emulates an xterm-compatible terminal.  Do
+            # not inherit a launchd-empty or operator `TERM=dumb`: those modes
+            # can suppress the OSC 7501 readiness reports that Core needs.
+            environment.update(_TRAE_TERMINAL_ENVIRONMENT)
+        return environment
 
     @staticmethod
     def build_trae_argv(

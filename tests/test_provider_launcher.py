@@ -80,6 +80,8 @@ class ProviderLauncherTest(unittest.TestCase):
                 inherited_environment={
                     "HOME": str(root / "home"),
                     "PATH": "/usr/bin:/bin",
+                    "TERM": "dumb",
+                    "COLORTERM": "",
                     "TRAE_API_TOKEN": "secret-value",
                     "UNRELATED_SECRET": "must-not-pass",
                     "HERDR_FLOW_LAUNCH_CONTEXT": "/stale/context.json",
@@ -118,6 +120,8 @@ class ProviderLauncherTest(unittest.TestCase):
                 ),
             )
             self.assertEqual(plan.environment["TRAE_API_TOKEN"], "secret-value")
+            self.assertEqual(plan.environment["TERM"], "xterm-256color")
+            self.assertEqual(plan.environment["COLORTERM"], "truecolor")
             self.assertNotIn("UNRELATED_SECRET", plan.environment)
             self.assertNotIn("HERDR_FLOW_LAUNCH_CONTEXT", plan.environment)
             self.assertEqual(plan.environment["HERDR_FLOW_ROLE"], "analyzer")
