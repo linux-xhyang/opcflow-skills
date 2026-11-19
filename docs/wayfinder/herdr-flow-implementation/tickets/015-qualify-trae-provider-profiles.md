@@ -113,8 +113,27 @@ retains the pre-teardown wait result, reports `provider_probe_timeout` before a
 kill exit can be considered, and records only typed blocked statuses. Its
 adapter version is `herdr-flow.trae-live-probe@2`; certification keys use
 `herdr-flow.provider-probe@2`, invalidating the old shape; and the acceptance
-catalog is `acceptance-cases@255`. These changes are not yet a deployed or
-certified release at the time of this entry.
+catalog is `acceptance-cases@255`. The source correction is commit `b8211a4`.
+
+The correction then passed the complete local discovery suite: 340 tests
+passed. The only three discovery skips were the explicitly environment-gated
+live-Core tests; the formal acceptance runner subsequently enabled those tests
+and accepted T0 60/60 selectors, T1 138/138 selectors across 139 cases, T2
+53/53, and T3 3/3, with zero failure, error, skip, expected failure, or
+unexpected success. The accepted manifest binds source `b8211a4`, all 255
+catalog cases, input digest
+`sha256:e64bf46ae3f2e7f549c86ecce70dba2f899eb654e723bed8f44bb7f64d859ffd`,
+and manifest digest
+`sha256:7f68d6259b0052d8e5e4e1d1c19c7d3752b8d7c16066c56e0d4daf158783125e`.
+
+Manifest commit `73e110c` was built and transactionally activated as clean
+release `0.1.0-02eeb0fac7c3d67f`, with release digest
+`sha256:02eeb0fac7c3d67f96a8ad8dad085e2427fd3aef6be8392fb15b96c0e5669fdc`.
+Post-deployment doctor reports `ready`, no pending operation, and all five
+managed role templates `ok`; the installed version reports the same clean
+source and build identity. The qualification workspace remains empty. This
+release is merge-accepted and installed, but it is not Provider-certified
+until a new T4 succeeds.
 
 The five record payload hashes match their filenames. Each record is
 Coordinator-owned, mode `0400`, and has one hard link; the record field scan
@@ -128,8 +147,7 @@ removed, and the fixed qualification workspace contains neither
 and external repositories were not mutated. The exact synthetic-root trust
 entry remains operator-owned for a future explicitly authorized attempt.
 
-Ticket 015 remains blocked until the corrected release passes T0 through T3 and
-a subsequently authorized real five-profile T4 establishes fresh exact-key
-records. Any such T4 run requires an explicit new operator action; the retained
-failed records must not be deleted or bypassed, and a failed live run must not
-be retried silently.
+Ticket 015 remains blocked only on a subsequently authorized real five-profile
+T4 establishing fresh exact-key records for the corrected release. Any such T4
+run requires an explicit new operator action; the retained failed records must
+not be deleted or bypassed, and a failed live run must not be retried silently.
