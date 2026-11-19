@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "herdr-flow://schemas/common-artifact-envelope@1",
+  "$defs": {
+    "nonEmptyString": {"type": "string", "minLength": 1},
+    "nullableString": {"type": ["string", "null"], "minLength": 1},
+    "stringArray": {"type": "array", "items": {"$ref": "#/$defs/nonEmptyString"}},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "gitSha": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"},
+    "relativePath": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"},
+    "artifactReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_type", "path", "sha256"],
+      "properties": {
+        "artifact_type": {"$ref": "#/$defs/nonEmptyString"},
+        "path": {"$ref": "#/$defs/relativePath"},
+        "sha256": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "bytes", "sha256", "media_type"],
+      "properties": {
+        "path": {"$ref": "#/$defs/relativePath"},
+        "bytes": {"type": "integer", "minimum": 0},
+        "sha256": {"$ref": "#/$defs/digest"},
+        "media_type": {"$ref": "#/$defs/nonEmptyString"}
+      }
+    },
+    "evidenceArray": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
+    "bugSubject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "sha256", "value"],
+      "properties": {
+        "schema": {"const": "bug-candidate@1"},
+        "sha256": {"$ref": "#/$defs/digest"},
+        "value": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["base_commit", "change_fingerprint"],
+          "properties": {
+            "base_commit": {"$ref": "#/$defs/gitSha"},
+            "change_fingerprint": {"$ref": "#/$defs/nullableString"}
+          }
+        }
+      }
+    },
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["envelope_version", "schema_version", "artifact_type", "run_id", "workflow", "stage", "attempt", "context", "subject", "outcome", "payload"],
+      "properties": {
+        "envelope_version": {"const": "1"},
+        "schema_version": {"$ref": "#/$defs/nonEmptyString"},
+        "artifact_type": {"$ref": "#/$defs/nonEmptyString"},
+        "run_id": {"$ref": "#/$defs/nonEmptyString"},
+        "workflow": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "version"],
+          "properties": {
+            "name": {"const": "bug-fix"},
+            "version": {"$ref": "#/$defs/nonEmptyString"}
+          }
+        },
+        "stage": {"$ref": "#/$defs/nonEmptyString"},
+        "attempt": {"type": "integer", "minimum": 1},
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input_set", "upstream_artifacts"],
+          "properties": {
+            "input_set": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["schema", "sha256"],
+              "properties": {
+                "schema": {"$ref": "#/$defs/nonEmptyString"},
+                "sha256": {"$ref": "#/$defs/digest"}
+              }
+            },
+            "upstream_artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifactReference"}}
+          }
+        },
+        "subject": {"$ref": "#/$defs/bugSubject"},
+        "outcome": {"$ref": "#/$defs/nonEmptyString"},
+        "payload": {"type": "object"}
+      }
+    }
+  }
+}

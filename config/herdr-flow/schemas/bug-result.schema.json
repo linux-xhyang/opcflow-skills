@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "herdr-flow://schemas/bug-result@1.0",
+  "x-herdr-schema-identity": "bug-result@1.0",
+  "x-herdr-semantic-version": "1.0.0",
+  "x-herdr-runtime-validator": "herdr_flow.artifacts.ArtifactRegistry.bug",
+  "allOf": [
+    {"$ref": "common.schema.json#/$defs/envelope"},
+    {"properties": {
+      "schema_version": {"const": "1.0"}, "artifact_type": {"const": "bug-result"},
+      "outcome": {"enum": ["succeeded", "human_required", "cancelled"]},
+      "payload": {"type": "object", "additionalProperties": false,
+        "required": ["final_fingerprint", "analysis_artifact", "change_artifact", "review_artifact", "test_artifact", "commit_artifact", "warnings"],
+        "properties": {
+          "final_fingerprint": {"$ref": "common.schema.json#/$defs/nullableString"},
+          "analysis_artifact": {"anyOf": [{"$ref": "common.schema.json#/$defs/artifactReference"}, {"type": "null"}]},
+          "change_artifact": {"anyOf": [{"$ref": "common.schema.json#/$defs/artifactReference"}, {"type": "null"}]},
+          "review_artifact": {"anyOf": [{"$ref": "common.schema.json#/$defs/artifactReference"}, {"type": "null"}]},
+          "test_artifact": {"anyOf": [{"$ref": "common.schema.json#/$defs/artifactReference"}, {"type": "null"}]},
+          "commit_artifact": {"anyOf": [{"$ref": "common.schema.json#/$defs/artifactReference"}, {"type": "null"}]},
+          "warnings": {"$ref": "common.schema.json#/$defs/stringArray"}
+        }
+      }
+    }}
+  ]
+}

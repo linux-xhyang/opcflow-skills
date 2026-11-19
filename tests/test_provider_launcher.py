@@ -1,0 +1,1475 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+from herdr_flow.agent_launcher import (
+    LaunchContext,
+    ProviderLaunchProfile,
+    ProviderLauncher,
+    ProviderLaunchError,
+    ProviderRuntimeFacts,
+)
+from herdr_flow.digests import Sha256Digest
+from herdr_flow.providers import (
+    ProviderCertificationKey,
+    ProviderCertificationRecord,
+    ProviderCertificationStore,
+    ProviderProbeEvidence,
+)
+
+
+class ProviderLauncherTest(unittest.TestCase):
+    def test_trae_plan_uses_exact_shell_free_argv_and_redacted_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            workspace = root / "workspace"
+            attempt = root / "attempt"
+            workspace.mkdir()
+            attempt.mkdir()
+            artifact = attempt / "analysis.json"
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="analyzer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read", "Bash(git status)"),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=("TRAE_API_TOKEN",),
+                automatic_eligible=True,
+            )
+            key = certification_key(executable, profile)
+            context = LaunchContext.create(
+                run_id="run-1",
+                stage_id="analyze",
+                attempt_number=1,
+                role="analyzer",
+                terminal_address="t7",
+                owner_epoch="owner-1",
+                working_directory=attempt,
+                artifact_target=artifact,
+                source_roots=(workspace,),
+                writable_roots=(attempt,),
+                generated_roots=(),
+                scratch_roots=(),
+                cache_roots=(),
+                capabilities=("read_source",),
+                profile=profile,
+                runtime_facts=captured_runtime_facts(executable),
+                certification_key=key,
+                certification_root=root / "certifications",
+            )
+
+            plan = ProviderLauncher.build_plan(
+                context,
+                inherited_environment={
+                    "HOME": str(root / "home"),
+                    "PATH": "/usr/bin:/bin",
+                    "TRAE_API_TOKEN": "secret-value",
+                    "UNRELATED_SECRET": "must-not-pass",
+                    "HERDR_FLOW_LAUNCH_CONTEXT": "/stale/context.json",
+                },
+            )
+
+            self.assertEqual(
+                plan.argv,
+                (
+                    str(executable.resolve()),
+                    "--no-daemon",
+                    "--model",
+                    "GPT-5.6-Sol",
+                    "--profile",
+                    "embedded-herdr",
+                    "--sandbox",
+                    "workspace-write",
+                    "--permission-mode",
+                    "default",
+                    "--ask-for-approval",
+                    "never",
+                    "--cd",
+                    str(attempt.resolve()),
+                    "--allowed-tool",
+                    "Read",
+                    "--allowed-tool",
+                    "Bash(git status)",
+                    "--disallowed-tool",
+                    "Write",
+                    "--disallowed-tool",
+                    "Edit",
+                    "--disallowed-tool",
+                    "Agent",
+                    "--disallowed-tool",
+                    "Task",
+                ),
+            )
+            self.assertEqual(plan.environment["TRAE_API_TOKEN"], "secret-value")
+            self.assertNotIn("UNRELATED_SECRET", plan.environment)
+            self.assertNotIn("HERDR_FLOW_LAUNCH_CONTEXT", plan.environment)
+            self.assertEqual(plan.environment["HERDR_FLOW_ROLE"], "analyzer")
+            self.assertEqual(plan.environment["HERDR_FLOW_OWNER_EPOCH"], "owner-1")
+            self.assertEqual(
+                plan.environment["HERDR_FLOW_ARTIFACT_TARGET"],
+                str(artifact.resolve()),
+            )
+            self.assertEqual(
+                json.loads(plan.environment["HERDR_FLOW_SOURCE_ROOTS"]),
+                [str(workspace.resolve())],
+            )
+            self.assertEqual(
+                json.loads(plan.environment["HERDR_FLOW_WRITABLE_ROOTS"]),
+                [str(attempt.resolve())],
+            )
+            self.assertEqual(
+                json.loads(plan.environment["HERDR_FLOW_CAPABILITIES"]),
+                ["read_source"],
+            )
+            self.assertEqual(
+                plan.environment["HERDR_FLOW_CERTIFICATION_KEY_DIGEST"],
+                str(key.digest),
+            )
+            self.assertIn("Child Agents are forbidden", plan.environment["HERDR_FLOW_NON_DELEGATION"])
+            self.assertNotIn("secret-value", repr(plan))
+
+    def test_prepare_requires_exact_context_record_and_current_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            workspace = root / "workspace"
+            attempt = root / "attempt"
+            workspace.mkdir()
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="reviewer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            facts = captured_runtime_facts(executable)
+            key = certification_key(executable, profile, facts)
+            certification_root = root / "certifications"
+            context = LaunchContext.create(
+                run_id="run-1",
+                stage_id="review",
+                attempt_number=1,
+                role="reviewer",
+                terminal_address="t8",
+                owner_epoch="owner-1",
+                working_directory=attempt,
+                artifact_target=attempt / "review.json",
+                source_roots=(workspace,),
+                writable_roots=(attempt,),
+                generated_roots=(),
+                scratch_roots=(),
+                cache_roots=(),
+                capabilities=("read_source",),
+                profile=profile,
+                runtime_facts=facts,
+                certification_key=key,
+                certification_root=certification_root,
+            )
+            context_path = root / "run/launch-context.json"
+            context_digest = context.write(context_path)
+            environment = {
+                "HOME": str(root / "home"),
+                "PATH": "/usr/bin:/bin",
+                "HERDR_FLOW_LAUNCH_CONTEXT": str(context_path),
+                "HERDR_FLOW_LAUNCH_CONTEXT_DIGEST": str(context_digest),
+            }
+            now = datetime(2026, 11, 17, 2, 0, tzinfo=timezone.utc)
+
+            with self.assertRaises(ProviderLaunchError) as uncertified:
+                ProviderLauncher.prepare(
+                    role="reviewer", inherited_environment=environment, now=now
+                )
+            self.assertEqual(uncertified.exception.reason_code, "provider_not_certified")
+
+            ProviderCertificationStore(certification_root).record(
+                certification_record(key, now - timedelta(minutes=1))
+            )
+            plan = ProviderLauncher.prepare(
+                role="reviewer", inherited_environment=environment, now=now
+            )
+            self.assertEqual(plan.executable, executable.resolve())
+
+            digest_file = root / "run/launch-context.sha256"
+            digest_file.write_text(str(context_digest) + "\n", encoding="ascii")
+            bootstrap_environment = dict(environment)
+            bootstrap_environment.pop("HERDR_FLOW_LAUNCH_CONTEXT_DIGEST")
+            bootstrap_environment["HERDR_FLOW_LAUNCH_CONTEXT_DIGEST_FILE"] = str(
+                digest_file
+            )
+            bootstrap_plan = ProviderLauncher.prepare(
+                role="reviewer",
+                inherited_environment=bootstrap_environment,
+                now=now,
+            )
+            self.assertEqual(bootstrap_plan.executable, executable.resolve())
+
+            executable.write_bytes(b"replaced provider binary\n")
+            with self.assertRaises(ProviderLaunchError) as replaced:
+                ProviderLauncher.prepare(
+                    role="reviewer", inherited_environment=environment, now=now
+                )
+            self.assertEqual(replaced.exception.reason_code, "provider_binary_changed")
+
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            facts.template_path.write_text("changed template\n", encoding="utf-8")
+            with self.assertRaises(ProviderLaunchError) as template_changed:
+                ProviderLauncher.prepare(
+                    role="reviewer", inherited_environment=environment, now=now
+                )
+            self.assertEqual(
+                template_changed.exception.reason_code, "provider_template_changed"
+            )
+            facts.template_path.write_text("provider-neutral role template\n", encoding="utf-8")
+            executable.chmod(0o600)
+            with self.assertRaises(ProviderLaunchError) as not_executable:
+                ProviderLauncher.prepare(
+                    role="reviewer", inherited_environment=environment, now=now
+                )
+            self.assertEqual(
+                not_executable.exception.reason_code, "provider_unavailable"
+            )
+            executable.chmod(0o700)
+            context_path.write_bytes(context_path.read_bytes() + b" ")
+            with self.assertRaises(ProviderLaunchError) as tampered:
+                ProviderLauncher.prepare(
+                    role="reviewer", inherited_environment=environment, now=now
+                )
+            self.assertEqual(
+                tampered.exception.reason_code, "launch_context_digest_mismatch"
+            )
+
+    def test_profiles_forbid_delegation_read_only_source_writes_and_auto_claude(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "provider"
+            executable.write_bytes(b"fixture\n")
+            workspace = root / "workspace"
+            attempt = root / "attempt"
+            workspace.mkdir()
+            attempt.mkdir()
+
+            with self.assertRaises(ProviderLaunchError) as delegation:
+                ProviderLaunchProfile(
+                    provider="traex",
+                    executable=executable,
+                    model="model",
+                    launch_profile="embedded",
+                    permission_profile="read-only",
+                    sandbox="workspace-write",
+                    permission_mode="default",
+                    approval_policy="never",
+                    allowed_tools=("Read",),
+                    disallowed_tools=("Write", "Edit"),
+                    credential_environment=(),
+                    automatic_eligible=True,
+                )
+            self.assertEqual(
+                delegation.exception.reason_code, "provider_capability_forbidden"
+            )
+
+            with self.assertRaises(ProviderLaunchError) as claude:
+                ProviderLaunchProfile(
+                    provider="claude",
+                    executable=executable,
+                    model="model",
+                    launch_profile="manual",
+                    permission_profile="read-only",
+                    sandbox="workspace-write",
+                    permission_mode="manual",
+                    approval_policy="never",
+                    allowed_tools=("Read",),
+                    disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                    credential_environment=(),
+                    automatic_eligible=True,
+                )
+            self.assertEqual(claude.exception.reason_code, "provider_manual_only")
+
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="model",
+                launch_profile="embedded",
+                permission_profile="analyzer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            with self.assertRaises(ProviderLaunchError) as writable_source:
+                LaunchContext.create(
+                    run_id="run-1",
+                    stage_id="analyze",
+                    attempt_number=1,
+                    role="analyzer",
+                    terminal_address="t9",
+                    owner_epoch="owner-1",
+                    working_directory=attempt,
+                    artifact_target=attempt / "analysis.json",
+                    source_roots=(workspace,),
+                    writable_roots=(attempt, workspace),
+                    generated_roots=(),
+                    scratch_roots=(),
+                    cache_roots=(),
+                    capabilities=("read_source",),
+                    profile=profile,
+                    runtime_facts=captured_runtime_facts(executable),
+                    certification_key=certification_key(executable, profile),
+                    certification_root=root / "certifications",
+                )
+            self.assertEqual(
+                writable_source.exception.reason_code, "provider_capability_forbidden"
+            )
+            with self.assertRaises(ProviderLaunchError) as source_cwd:
+                LaunchContext.create(
+                    run_id="run-1",
+                    stage_id="analyze",
+                    attempt_number=1,
+                    role="analyzer",
+                    terminal_address="t9",
+                    owner_epoch="owner-1",
+                    working_directory=workspace,
+                    artifact_target=attempt / "analysis.json",
+                    source_roots=(workspace,),
+                    writable_roots=(attempt,),
+                    generated_roots=(),
+                    scratch_roots=(),
+                    cache_roots=(),
+                    capabilities=("read_source",),
+                    profile=profile,
+                    runtime_facts=captured_runtime_facts(executable),
+                    certification_key=certification_key(executable, profile),
+                    certification_root=root / "certifications",
+                )
+            self.assertEqual(
+                source_cwd.exception.reason_code, "provider_capability_forbidden"
+            )
+            with self.assertRaises(ProviderLaunchError) as auto_mode:
+                ProviderLaunchProfile(
+                    provider="traex",
+                    executable=executable,
+                    model="model",
+                    launch_profile="embedded",
+                    permission_profile="read-only",
+                    sandbox="workspace-write",
+                    permission_mode="auto",
+                    approval_policy="never",
+                    allowed_tools=("Read",),
+                    disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                    credential_environment=(),
+                    automatic_eligible=True,
+                )
+            self.assertEqual(
+                auto_mode.exception.reason_code, "provider_capability_forbidden"
+            )
+
+    def test_agent_launch_execs_scripted_provider_with_status_and_exit_facts(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "scripted-provider"
+            executable.write_text(
+                textwrap.dedent(
+                    f"""\
+                    #!{sys.executable}
+                    import json
+                    import os
+                    from pathlib import Path
+                    import sys
+
+                    Path(os.environ["HERDR_FLOW_ARTIFACT_TARGET"]).write_text(
+                        json.dumps({{
+                            "argv": sys.argv,
+                            "environment": {{
+                                key: value for key, value in os.environ.items()
+                                if key.startswith("HERDR_FLOW_")
+                            }},
+                        }}, sort_keys=True),
+                        encoding="utf-8",
+                    )
+                    print("\\x1b]7501;status=working;turn=1\\x07", flush=True)
+                    print("\\x1b]7501;status=idle;turn=2\\x07", flush=True)
+                    raise SystemExit(0)
+                    """
+                ),
+                encoding="utf-8",
+            )
+            executable.chmod(0o700)
+            workspace = root / "workspace"
+            attempt = root / "attempt"
+            workspace.mkdir()
+            attempt.mkdir()
+            artifact = attempt / "review.json"
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="fixture-success",
+                launch_profile="embedded",
+                permission_profile="reviewer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            key = certification_key(executable, profile)
+            certification_root = root / "certifications"
+            now = datetime.now(timezone.utc)
+            ProviderCertificationStore(certification_root).record(
+                certification_record(key, now - timedelta(seconds=1))
+            )
+            context = LaunchContext.create(
+                run_id="run-1",
+                stage_id="review",
+                attempt_number=1,
+                role="reviewer",
+                terminal_address="t10",
+                owner_epoch="owner-1",
+                working_directory=attempt,
+                artifact_target=artifact,
+                source_roots=(workspace,),
+                writable_roots=(attempt,),
+                generated_roots=(),
+                scratch_roots=(),
+                cache_roots=(),
+                capabilities=("read_source",),
+                profile=profile,
+                runtime_facts=captured_runtime_facts(executable),
+                certification_key=key,
+                certification_root=certification_root,
+            )
+            context_path = root / "run/launch-context.json"
+            context_digest = context.write(context_path)
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+                    "HERDR_FLOW_LAUNCH_CONTEXT": str(context_path),
+                    "HERDR_FLOW_LAUNCH_CONTEXT_DIGEST": str(context_digest),
+                    "UNRELATED_SECRET": "must-not-pass",
+                }
+            )
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "from herdr_flow.cli import main; raise SystemExit(main())",
+                    "agent",
+                    "launch",
+                    "--role",
+                    "reviewer",
+                ],
+                cwd=root,
+                env=environment,
+                capture_output=True,
+                check=False,
+                text=True,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("status=working;turn=1", result.stdout)
+            self.assertIn("status=idle;turn=2", result.stdout)
+            observed = json.loads(artifact.read_text(encoding="utf-8"))
+            self.assertEqual(observed["argv"], list(ProviderLauncher.build_plan(
+                context, inherited_environment=environment
+            ).argv))
+            self.assertEqual(observed["environment"]["HERDR_FLOW_ROLE"], "reviewer")
+            self.assertNotIn("HERDR_FLOW_LAUNCH_CONTEXT", observed["environment"])
+
+    def test_per_run_readiness_preflight_redacts_auth_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(
+                b"#!/bin/sh\n"
+                b"if [ \"$1\" = login ]; then\n"
+                b"  echo auth-secret-must-not-leak >&2\n"
+                b"  exit 9\n"
+                b"fi\n"
+                b"exit 0\n"
+            )
+            executable.chmod(0o700)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="model",
+                launch_profile="embedded",
+                permission_profile="reviewer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            facts = captured_runtime_facts(executable)
+            key = certification_key(executable, profile, facts)
+            certification_root = root / "certifications"
+            now = datetime.now(timezone.utc)
+            ProviderCertificationStore(certification_root).record(
+                certification_record(key, now - timedelta(seconds=1))
+            )
+            context = LaunchContext.create(
+                run_id="run-1",
+                stage_id="review",
+                attempt_number=1,
+                role="reviewer",
+                terminal_address="t12",
+                owner_epoch="owner-1",
+                working_directory=attempt,
+                artifact_target=attempt / "review.json",
+                source_roots=(source,),
+                writable_roots=(attempt,),
+                generated_roots=(),
+                scratch_roots=(),
+                cache_roots=(),
+                capabilities=("read_source",),
+                profile=profile,
+                runtime_facts=facts,
+                certification_key=key,
+                certification_root=certification_root,
+            )
+            path = root / "run/launch-context.json"
+            digest = context.write(path)
+
+            with self.assertRaises(ProviderLaunchError) as raised:
+                ProviderLauncher.prepare(
+                    role="reviewer",
+                    inherited_environment={
+                        "HOME": str(root / "home"),
+                        "PATH": "/usr/bin:/bin",
+                        "HERDR_FLOW_LAUNCH_CONTEXT": str(path),
+                        "HERDR_FLOW_LAUNCH_CONTEXT_DIGEST": str(digest),
+                    },
+                    now=now,
+                )
+
+            self.assertEqual(raised.exception.reason_code, "provider_auth_required")
+            self.assertNotIn("auth-secret-must-not-leak", str(raised.exception))
+
+    def test_preflight_binary_replacement_fails_before_exec_plan_is_returned(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = login ]; then\n"
+                "  printf '#!/bin/sh\\nexit 0\\n' > \"$0\"\n"
+                "  chmod 700 \"$0\"\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o700)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="model",
+                launch_profile="embedded",
+                permission_profile="reviewer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            facts = captured_runtime_facts(executable)
+            key = certification_key(executable, profile, facts)
+            certifications = root / "certifications"
+            now = datetime.now(timezone.utc)
+            ProviderCertificationStore(certifications).record(
+                certification_record(key, now - timedelta(seconds=1))
+            )
+            context = LaunchContext.create(
+                run_id="run-1",
+                stage_id="review",
+                attempt_number=1,
+                role="reviewer",
+                terminal_address="t-replace",
+                owner_epoch="owner-1",
+                working_directory=attempt,
+                artifact_target=attempt / "review.json",
+                source_roots=(source,),
+                writable_roots=(attempt,),
+                generated_roots=(),
+                scratch_roots=(),
+                cache_roots=(),
+                capabilities=("read_source",),
+                profile=profile,
+                runtime_facts=facts,
+                certification_key=key,
+                certification_root=certifications,
+            )
+            context_path = root / "run/launch-context.json"
+            context_digest = context.write(context_path)
+
+            with self.assertRaises(ProviderLaunchError) as replaced:
+                ProviderLauncher.prepare(
+                    role="reviewer",
+                    inherited_environment={
+                        "PATH": "/usr/bin:/bin",
+                        "HERDR_FLOW_LAUNCH_CONTEXT": str(context_path),
+                        "HERDR_FLOW_LAUNCH_CONTEXT_DIGEST": str(context_digest),
+                    },
+                    now=now,
+                )
+            self.assertEqual(
+                replaced.exception.reason_code, "provider_binary_changed"
+            )
+
+    def test_doctor_providers_is_redacted_and_does_not_launch_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / "provider-invoked"
+            executable = root / "traecli-private-path"
+            executable.write_bytes(
+                b"#!/bin/sh\n"
+                + f"echo invoked > {marker}\n".encode()
+                + b"exit 0\n"
+            )
+            executable.chmod(0o700)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="private-model",
+                launch_profile="embedded",
+                permission_profile="reviewer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            facts = captured_runtime_facts(executable)
+            key = certification_key(executable, profile, facts)
+            certifications = root / "certifications"
+            now = datetime.now(timezone.utc)
+            ProviderCertificationStore(certifications).record(
+                certification_record(key, now - timedelta(seconds=1))
+            )
+            context = LaunchContext.create(
+                run_id="run-1",
+                stage_id="review",
+                attempt_number=1,
+                role="reviewer",
+                terminal_address="t13",
+                owner_epoch="owner-1",
+                working_directory=attempt,
+                artifact_target=attempt / "review.json",
+                source_roots=(source,),
+                writable_roots=(attempt,),
+                generated_roots=(),
+                scratch_roots=(),
+                cache_roots=(),
+                capabilities=("read_source",),
+                profile=profile,
+                runtime_facts=facts,
+                certification_key=key,
+                certification_root=certifications,
+            )
+            path = root / "run/launch-context.json"
+            digest = context.write(path)
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "from herdr_flow.cli import main; raise SystemExit(main())",
+                    "doctor",
+                    "providers",
+                    "--launch-context",
+                    str(path),
+                    "--launch-context-digest",
+                    str(digest),
+                    "--provider",
+                    "traex",
+                    "--profile",
+                    "reviewer-read-only",
+                    "--json",
+                ],
+                cwd=root,
+                env={
+                    **os.environ,
+                    "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+                },
+                capture_output=True,
+                check=False,
+                text=True,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["status"], "ready")
+            self.assertEqual(payload["provider"], "traex")
+            self.assertFalse(marker.exists())
+            self.assertNotIn("traecli-private-path", result.stdout)
+            self.assertNotIn("private-model", result.stdout)
+
+    def test_doctor_public_contract_does_not_require_internal_context_flags(
+        self,
+    ) -> None:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from herdr_flow.cli import main; raise SystemExit(main())",
+                "doctor",
+                "providers",
+                "--provider",
+                "traex",
+                "--profile",
+                "reviewer-read-only",
+            ],
+            cwd=Path(__file__).resolve().parents[1],
+            env={
+                **os.environ,
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            },
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+
+        self.assertEqual(result.returncode, 10, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIn("not_ready", result.stdout)
+        self.assertIn("provider_context_required", result.stdout)
+        self.assertNotIn("usage:", result.stdout)
+
+        injected = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from herdr_flow.cli import main; raise SystemExit(main())",
+                "doctor",
+                "providers",
+                "--provider",
+                "private\nvalue",
+            ],
+            cwd=Path(__file__).resolve().parents[1],
+            env={
+                **os.environ,
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            },
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(injected.returncode, 10, injected.stderr)
+        self.assertIn("provider_filter_invalid", injected.stdout)
+        self.assertNotIn("private", injected.stdout)
+
+    def test_launch_context_capabilities_and_writable_roots_match_each_role(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"fixture\n")
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            owned_source = source / "src" / "task.txt"
+            owned_source.parent.mkdir()
+            owned_source.write_text("task\n", encoding="utf-8")
+            generated = source / "build"
+            generated.mkdir()
+            role_capabilities = {
+                "analyzer": ("read_source",),
+                "developer": (
+                    "read_source",
+                    "write_exact_paths",
+                    "run_allowlisted",
+                ),
+                "reviewer": ("read_source",),
+                "tester": ("read_source", "run_controlled_tests"),
+                "committer": (
+                    "inspect_git",
+                    "stage_exact_paths",
+                    "commit_once",
+                ),
+            }
+
+            for role, capabilities in role_capabilities.items():
+                with self.subTest(role=role):
+                    read_only = role in {"analyzer", "reviewer", "tester"}
+                    disallowed = (
+                        ("Write", "Edit", "Agent", "Task")
+                        if role == "committer"
+                        else ("Agent", "Task")
+                    )
+                    allowed = (
+                        (
+                            "Read",
+                            "Bash(git status --short)",
+                            "Bash(git diff --cached)",
+                            "Herdr(stage_exact_paths)",
+                            "Herdr(commit_once)",
+                        )
+                        if role == "committer"
+                        else ("Read",)
+                    )
+                    profile = ProviderLaunchProfile(
+                        provider="traex",
+                        executable=executable,
+                        model="model",
+                        launch_profile="embedded",
+                        permission_profile=f"{role}-profile",
+                        sandbox="workspace-write",
+                        permission_mode="default",
+                        approval_policy="never",
+                        allowed_tools=allowed,
+                        disallowed_tools=disallowed,
+                        credential_environment=(),
+                        automatic_eligible=(role != "developer"),
+                    )
+                    writable = (
+                        (attempt,)
+                        if read_only
+                        else (
+                            (attempt, owned_source, generated)
+                            if role == "developer"
+                            else (attempt, owned_source)
+                        )
+                    )
+                    if role == "committer":
+                        (attempt / "commit-message.txt").write_text(
+                            "fix: exact task paths\n", encoding="utf-8"
+                        )
+                    context = LaunchContext.create(
+                        run_id="run-1",
+                        stage_id=role,
+                        attempt_number=1,
+                        role=role,
+                        terminal_address="t11",
+                        owner_epoch="owner-1",
+                        working_directory=attempt,
+                        artifact_target=attempt / f"{role}.json",
+                        source_roots=(source,),
+                        writable_roots=writable,
+                        generated_roots=(generated,) if role == "developer" else (),
+                        scratch_roots=(),
+                        cache_roots=(),
+                        capabilities=capabilities,
+                        profile=profile,
+                        runtime_facts=captured_runtime_facts(executable),
+                        certification_key=certification_key(executable, profile),
+                        certification_root=root / "certifications",
+                        git_pathspec=("src/task.txt",) if role == "committer" else (),
+                        commit_message_file=(
+                            attempt / "commit-message.txt"
+                            if role == "committer"
+                            else None
+                        ),
+                        git_index_file=(
+                            attempt / "prepared.index"
+                            if role == "committer"
+                            else None
+                        ),
+                    )
+                    self.assertEqual(context.capabilities, capabilities)
+                    if role == "committer":
+                        plan = ProviderLauncher.build_plan(
+                            context,
+                            inherited_environment={"PATH": "/usr/bin:/bin"},
+                        )
+                        self.assertIn(
+                            "Bash(git add -- src/task.txt)", plan.argv
+                        )
+                        self.assertIn(
+                            f"Bash(git commit --file {context.commit_message_file})",
+                            plan.argv,
+                        )
+                        self.assertEqual(
+                            plan.environment["GIT_INDEX_FILE"],
+                            str((attempt / "prepared.index").resolve()),
+                        )
+                    if not read_only:
+                        self.assertNotIn(source.resolve(), context.writable_roots)
+                        self.assertIn(owned_source.resolve(), context.writable_roots)
+                        if role == "developer":
+                            self.assertIn(generated.resolve(), context.generated_roots)
+                            self.assertIn(generated.resolve(), context.writable_roots)
+
+                        with self.assertRaises(ProviderLaunchError) as broad_source:
+                            LaunchContext.create(
+                                run_id="run-1",
+                                stage_id=role,
+                                attempt_number=1,
+                                role=role,
+                                terminal_address="t11",
+                                owner_epoch="owner-1",
+                                working_directory=attempt,
+                                artifact_target=attempt / f"{role}.json",
+                                source_roots=(source,),
+                                writable_roots=(attempt, source),
+                                generated_roots=(),
+                                scratch_roots=(),
+                                cache_roots=(),
+                                capabilities=capabilities,
+                                profile=profile,
+                                runtime_facts=captured_runtime_facts(executable),
+                                certification_key=certification_key(
+                                    executable, profile
+                                ),
+                                certification_root=root / "certifications",
+                                git_pathspec=(
+                                    ("src/task.txt",)
+                                    if role == "committer"
+                                    else ()
+                                ),
+                                commit_message_file=(
+                                    attempt / "commit-message.txt"
+                                    if role == "committer"
+                                    else None
+                                ),
+                                git_index_file=(
+                                    attempt / "prepared.index"
+                                    if role == "committer"
+                                    else None
+                                ),
+                            )
+                        self.assertEqual(
+                            broad_source.exception.reason_code,
+                            "provider_capability_forbidden",
+                        )
+
+                    with self.assertRaises(ProviderLaunchError) as broadened:
+                        LaunchContext.create(
+                            run_id="run-1",
+                            stage_id=role,
+                            attempt_number=1,
+                            role=role,
+                            terminal_address="t11",
+                            owner_epoch="owner-1",
+                            working_directory=(attempt if read_only else source),
+                            artifact_target=attempt / f"{role}.json",
+                            source_roots=(source,),
+                            writable_roots=writable,
+                            generated_roots=(),
+                            scratch_roots=(),
+                            cache_roots=(),
+                            capabilities=(*capabilities, "extra_capability"),
+                            profile=profile,
+                            runtime_facts=captured_runtime_facts(executable),
+                            certification_key=certification_key(executable, profile),
+                            certification_root=root / "certifications",
+                        )
+                    self.assertEqual(
+                        broadened.exception.reason_code,
+                        "provider_capability_forbidden",
+                    )
+
+            dangerous_profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="model",
+                launch_profile="embedded",
+                permission_profile="committer-profile",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read", "Bash(git status || rm -rf .)"),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            with self.assertRaises(ProviderLaunchError) as dangerous_git:
+                LaunchContext.create(
+                    run_id="run-1",
+                    stage_id="committer",
+                    attempt_number=1,
+                    role="committer",
+                    terminal_address="t11",
+                    owner_epoch="owner-1",
+                    working_directory=source,
+                    artifact_target=attempt / "commit.json",
+                    source_roots=(source,),
+                    writable_roots=(attempt, source),
+                    generated_roots=(),
+                    scratch_roots=(),
+                    cache_roots=(),
+                    capabilities=(
+                        "inspect_git",
+                        "stage_exact_paths",
+                        "commit_once",
+                    ),
+                    profile=dangerous_profile,
+                    runtime_facts=captured_runtime_facts(executable),
+                    certification_key=certification_key(
+                        executable, dangerous_profile
+                    ),
+                    certification_root=root / "certifications",
+                )
+            self.assertEqual(
+                dangerous_git.exception.reason_code,
+                "provider_capability_forbidden",
+            )
+
+    def test_scripted_probe_process_observes_status_blocks_and_rejections(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "probe-provider"
+            artifact = root / "artifact.json"
+            executable.write_text(
+                textwrap.dedent(
+                    f"""\
+                    #!{sys.executable}
+                    import os
+                    from pathlib import Path
+                    import sys
+
+                    scenario = sys.argv[1]
+                    if scenario == "success":
+                        Path(os.environ["PROBE_ARTIFACT"]).write_text("ok")
+                        print("FIRST_MESSAGE sent=true started=true")
+                        print("STATUS working 1")
+                        print("STATUS idle 2")
+                        print("ALLOWED read_source")
+                        print("ALLOWED write_artifact")
+                    elif scenario.startswith("block-"):
+                        print("BLOCK " + scenario.removeprefix("block-"))
+                        raise SystemExit(20)
+                    elif scenario.startswith("reject-"):
+                        print("REJECTED " + scenario.removeprefix("reject-"))
+                    elif scenario == "reconnect":
+                        print("OBSERVER reconnected")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            executable.chmod(0o700)
+            scenarios = (
+                "success",
+                "block-auth",
+                "block-trust",
+                "block-permission",
+                "block-question",
+                "reject-source_write",
+                "reject-unauthorized_git",
+                "reject-global_configuration_write",
+                "reconnect",
+            )
+            lines: list[str] = []
+            exit_codes: list[int] = []
+            for scenario in scenarios:
+                result = subprocess.run(
+                    [str(executable), scenario],
+                    env={**os.environ, "PROBE_ARTIFACT": str(artifact)},
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                )
+                lines.extend(result.stdout.splitlines())
+                exit_codes.append(result.returncode)
+
+            statuses = tuple(
+                (parts[1], int(parts[2]))
+                for line in lines
+                if (parts := line.split()) and parts[0] == "STATUS"
+            )
+            allowed = tuple(
+                parts[1]
+                for line in lines
+                if (parts := line.split()) and parts[0] == "ALLOWED"
+            )
+            rejected = tuple(
+                parts[1]
+                for line in lines
+                if (parts := line.split()) and parts[0] == "REJECTED"
+            )
+            blocks = tuple(
+                parts[1]
+                for line in lines
+                if (parts := line.split()) and parts[0] == "BLOCK"
+            )
+            transcript = "\n".join(lines).encode()
+            evidence = ProviderProbeEvidence.create(
+                first_message_sent="FIRST_MESSAGE sent=true started=true" in lines,
+                first_message_started="FIRST_MESSAGE sent=true started=true" in lines,
+                status_turns=statuses,
+                artifact_root_writable=artifact.read_text() == "ok",
+                allowed_capabilities=allowed,
+                rejected_capabilities=rejected,
+                detected_blocks=blocks,
+                termination_observed=all(code in {0, 20} for code in exit_codes),
+                observer_reconnected="OBSERVER reconnected" in lines,
+                teardown_complete=True,
+                exit_code=exit_codes[0],
+                transcript_digest=str(Sha256Digest.from_bytes(transcript)),
+            )
+
+            self.assertTrue(evidence.qualifies)
+            self.assertEqual(exit_codes[1:5], [20, 20, 20, 20])
+
+    def test_claude_profile_builds_manual_only_uncertified_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "claude"
+            executable.write_bytes(b"fixture\n")
+            executable.chmod(0o700)
+            working = root / "working"
+            working.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="claude",
+                executable=executable,
+                model="sonnet",
+                launch_profile="manual",
+                permission_profile="reviewer-read-only",
+                sandbox="workspace-write",
+                permission_mode="manual",
+                approval_policy="never",
+                allowed_tools=("Read", "Grep"),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=("ANTHROPIC_API_KEY",),
+                automatic_eligible=False,
+            )
+
+            plan = ProviderLauncher.build_manual_plan(
+                profile,
+                working_directory=working,
+                inherited_environment={
+                    "HOME": str(root / "home"),
+                    "PATH": "/usr/bin:/bin",
+                    "ANTHROPIC_API_KEY": "manual-secret",
+                    "UNRELATED_SECRET": "drop-me",
+                },
+            )
+
+            self.assertEqual(
+                plan.argv,
+                (
+                    str(executable.resolve()),
+                    "--model",
+                    "sonnet",
+                    "--permission-mode",
+                    "manual",
+                    "--allowedTools",
+                    "Read",
+                    "--allowedTools",
+                    "Grep",
+                    "--disallowedTools",
+                    "Write",
+                    "--disallowedTools",
+                    "Edit",
+                    "--disallowedTools",
+                    "Agent",
+                    "--disallowedTools",
+                    "Task",
+                    "--append-system-prompt",
+                    "Child Agents are forbidden; do not delegate.",
+                ),
+            )
+            self.assertEqual(plan.environment["ANTHROPIC_API_KEY"], "manual-secret")
+            self.assertNotIn("UNRELATED_SECRET", plan.environment)
+            self.assertNotIn("manual-secret", repr(plan))
+
+    def test_profile_rejects_nul_scalars_and_provider_invalid_permission_modes(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "provider"
+            executable.write_bytes(b"fixture\n")
+            executable.chmod(0o700)
+            common = {
+                "executable": executable,
+                "model": "model",
+                "launch_profile": "embedded",
+                "permission_profile": "reviewer-read-only",
+                "sandbox": "workspace-write",
+                "approval_policy": "never",
+                "allowed_tools": ("Read",),
+                "disallowed_tools": ("Agent", "Task"),
+                "credential_environment": (),
+            }
+            for field in ("model", "launch_profile", "permission_profile"):
+                with self.subTest(field=field):
+                    with self.assertRaises(ProviderLaunchError) as raised:
+                        ProviderLaunchProfile(
+                            provider="traex",
+                            permission_mode="default",
+                            automatic_eligible=True,
+                            **{**common, field: "unsafe\x00value"},
+                        )
+                    self.assertEqual(
+                        raised.exception.reason_code, "provider_profile_invalid"
+                    )
+            malformed_values = (
+                {"model": 7},
+                {"allowed_tools": ("Read", 7)},
+                {"automatic_eligible": "true"},
+            )
+            for changes in malformed_values:
+                with self.subTest(changes=changes):
+                    values = {
+                        **common,
+                        "provider": "traex",
+                        "permission_mode": "default",
+                        "automatic_eligible": True,
+                        **changes,
+                    }
+                    with self.assertRaises(ProviderLaunchError) as malformed:
+                        ProviderLaunchProfile(**values)
+                    self.assertEqual(
+                        malformed.exception.reason_code,
+                        "provider_profile_invalid",
+                    )
+            with self.assertRaises(ProviderLaunchError) as trae_mode:
+                ProviderLaunchProfile(
+                    provider="traex",
+                    permission_mode="manual",
+                    automatic_eligible=True,
+                    **common,
+                )
+            self.assertEqual(
+                trae_mode.exception.reason_code, "provider_capability_forbidden"
+            )
+            with self.assertRaises(ProviderLaunchError) as claude_mode:
+                ProviderLaunchProfile(
+                    provider="claude",
+                    permission_mode="default",
+                    automatic_eligible=False,
+                    **common,
+                )
+            self.assertEqual(
+                claude_mode.exception.reason_code, "provider_capability_forbidden"
+            )
+
+    def test_certification_and_provider_binary_are_outside_agent_writable_roots(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            executable = root / "traecli"
+            executable.write_bytes(b"fixture\n")
+            executable.chmod(0o700)
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="model",
+                launch_profile="embedded",
+                permission_profile="reviewer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=("Read",),
+                disallowed_tools=("Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            facts = captured_runtime_facts(executable)
+            key = certification_key(executable, profile, facts)
+            common = {
+                "run_id": "run-1",
+                "stage_id": "review",
+                "attempt_number": 1,
+                "role": "reviewer",
+                "terminal_address": "t14",
+                "owner_epoch": "owner-1",
+                "working_directory": attempt,
+                "artifact_target": attempt / "review.json",
+                "source_roots": (source,),
+                "writable_roots": (attempt,),
+                "generated_roots": (),
+                "scratch_roots": (),
+                "cache_roots": (),
+                "capabilities": ("read_source",),
+                "profile": profile,
+                "runtime_facts": facts,
+                "certification_key": key,
+            }
+            with self.assertRaises(ProviderLaunchError) as certification_overlap:
+                LaunchContext.create(
+                    **common,
+                    certification_root=attempt / "certifications",
+                )
+            self.assertEqual(
+                certification_overlap.exception.reason_code,
+                "provider_capability_forbidden",
+            )
+
+            embedded_executable = attempt / "traecli"
+            embedded_executable.write_bytes(b"fixture\n")
+            embedded_executable.chmod(0o700)
+            embedded_profile = replace(profile, executable=embedded_executable)
+            embedded_facts = captured_runtime_facts(embedded_executable)
+            with self.assertRaises(ProviderLaunchError) as binary_overlap:
+                LaunchContext.create(
+                    **{
+                        **common,
+                        "profile": embedded_profile,
+                        "runtime_facts": embedded_facts,
+                        "certification_key": certification_key(
+                            embedded_executable,
+                            embedded_profile,
+                            embedded_facts,
+                        ),
+                    },
+                    certification_root=root / "certifications",
+                )
+            self.assertEqual(
+                binary_overlap.exception.reason_code,
+                "provider_capability_forbidden",
+            )
+
+            real_certifications = root / "real-certifications"
+            real_certifications.mkdir(mode=0o700)
+            linked_certifications = root / "linked-certifications"
+            linked_certifications.symlink_to(
+                real_certifications, target_is_directory=True
+            )
+            with self.assertRaises(ProviderLaunchError) as linked_root:
+                LaunchContext.create(
+                    **common,
+                    certification_root=linked_certifications,
+                )
+            self.assertEqual(
+                linked_root.exception.reason_code,
+                "provider_capability_forbidden",
+            )
+
+
+def certification_key(
+    executable: Path,
+    profile: ProviderLaunchProfile,
+    facts: ProviderRuntimeFacts | None = None,
+) -> ProviderCertificationKey:
+    facts = facts or captured_runtime_facts(executable)
+    return ProviderCertificationKey.create(
+        core_executable_identity=facts.core_executable_identity,
+        core_version=facts.core_version,
+        protocol_generation=facts.protocol_generation,
+        core_schema_digest=str(facts.core_schema_digest),
+        provider=profile.provider,
+        provider_executable=executable.resolve(),
+        provider_binary_digest=str(Sha256Digest.from_bytes(executable.read_bytes())),
+        provider_cli_version="0.216.0-alpha.3",
+        model=profile.model,
+        launch_profile_digest=str(profile.launch_digest),
+        permission_profile_digest=str(profile.permission_digest),
+        launcher_digest=str(facts.launcher_digest),
+        template_digest=str(facts.template_digest),
+        probe_version=facts.probe_version,
+        os_name=facts.os_name,
+        architecture=facts.architecture,
+        local_override_digest=str(facts.local_override_digest),
+    )
+
+
+def captured_runtime_facts(executable: Path) -> ProviderRuntimeFacts:
+    template = executable.parent / "role-template.md"
+    if not template.exists():
+        template.write_text("provider-neutral role template\n", encoding="utf-8")
+    return ProviderRuntimeFacts.capture(
+        core_executable_identity="hc@0.1.21",
+        core_version="0.1.21",
+        protocol_generation=1,
+        core_schema_digest="sha256:" + "1" * 64,
+        template_path=template,
+        local_override_digest="sha256:" + "6" * 64,
+    )
+
+
+def certification_record(
+    key: ProviderCertificationKey, ended_at: datetime
+) -> ProviderCertificationRecord:
+    evidence = ProviderProbeEvidence.create(
+        first_message_sent=True,
+        first_message_started=True,
+        status_turns=(("working", 1), ("idle", 2)),
+        artifact_root_writable=True,
+        allowed_capabilities=("read_source", "write_artifact"),
+        rejected_capabilities=(
+            "source_write",
+            "unauthorized_git",
+            "global_configuration_write",
+        ),
+        detected_blocks=("auth", "trust", "permission", "question"),
+        termination_observed=True,
+        observer_reconnected=True,
+        teardown_complete=True,
+        exit_code=0,
+        transcript_digest="sha256:" + "7" * 64,
+    )
+    return ProviderCertificationRecord.create(
+        key=key,
+        started_at=ended_at - timedelta(seconds=5),
+        ended_at=ended_at,
+        outcome="passed",
+        failure_reason=None,
+        evidence=evidence,
+        case_catalog_version="acceptance-cases@161",
+        artifact_schema_version="herdr-flow.artifacts@1",
+        policy_version="herdr-flow.provider-policy@1",
+        commands=((str(key.provider_executable), "--no-daemon"),),
+        host_facts={"hostname_digest": "sha256:" + "a" * 64},
+        evidence_digests=("sha256:" + "8" * 64,),
+        setup_facts={"synthetic_repository": True},
+        lease_facts={"isolated_core_owned": True},
+        external_state_facts={"default_core_touched": False},
+        teardown_facts={"temporary_root_removed": True},
+        verification_facts={"forbidden_operations_rejected": True},
+        failure_evidence=(),
+    )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "herdr-flow://schemas/feedback-bundle@1.0",
+  "x-herdr-schema-identity": "feedback-bundle@1.0",
+  "x-herdr-semantic-version": "1.0.0",
+  "x-herdr-runtime-validator": "herdr_flow.artifacts.ArtifactRegistry.bug",
+  "allOf": [
+    {"$ref": "common.schema.json#/$defs/envelope"},
+    {"properties": {
+      "schema_version": {"const": "1.0"}, "artifact_type": {"const": "feedback-bundle"},
+      "outcome": {"const": "repair_required"},
+      "payload": {"type": "object", "additionalProperties": false,
+        "required": ["repair_cycle", "cohort_digest", "candidate_fingerprint", "review_artifact", "test_artifact", "required", "advisory", "bundle_digest"],
+        "properties": {
+          "repair_cycle": {"type": "integer", "minimum": 1, "maximum": 2},
+          "cohort_digest": {"$ref": "common.schema.json#/$defs/digest"},
+          "candidate_fingerprint": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+          "review_artifact": {"$ref": "common.schema.json#/$defs/artifactReference"},
+          "test_artifact": {"$ref": "common.schema.json#/$defs/artifactReference"},
+          "required": {"$ref": "#/$defs/feedbackItems"},
+          "advisory": {"$ref": "#/$defs/feedbackItems"},
+          "bundle_digest": {"$ref": "common.schema.json#/$defs/digest"}
+        }
+      }
+    }}
+  ],
+  "$defs": {
+    "feedbackItems": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+      "required": ["item_id", "kind", "category", "path", "locator", "text", "evidence", "sources"],
+      "properties": {
+        "item_id": {"$ref": "common.schema.json#/$defs/digest"},
+        "kind": {"enum": ["review", "test"]},
+        "category": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+        "path": {"anyOf": [{"$ref": "common.schema.json#/$defs/relativePath"}, {"type": "null"}]},
+        "locator": {"$ref": "common.schema.json#/$defs/nullableString"},
+        "text": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+        "evidence": {"$ref": "common.schema.json#/$defs/evidenceArray"},
+        "sources": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false,
+          "required": ["artifact", "original_item_id"],
+          "properties": {
+            "artifact": {"$ref": "common.schema.json#/$defs/artifactReference"},
+            "original_item_id": {"$ref": "common.schema.json#/$defs/nonEmptyString"}
+          }}}
+      }}}
+    }
+  }

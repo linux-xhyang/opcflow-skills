@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "herdr-flow://schemas/change@1.0",
+  "x-herdr-schema-identity": "change@1.0",
+  "x-herdr-semantic-version": "1.0.0",
+  "x-herdr-runtime-validator": "herdr_flow.artifacts.ArtifactRegistry.bug",
+  "allOf": [
+    {"$ref": "common.schema.json#/$defs/envelope"},
+    {"properties": {
+      "schema_version": {"const": "1.0"},
+      "artifact_type": {"const": "change"},
+      "outcome": {"enum": ["implemented", "blocked"]},
+      "payload": {
+        "type": "object", "additionalProperties": false,
+        "required": ["summary", "changed_files", "plan_links", "tests_changed", "test_results", "deviations", "residual_issues"],
+        "properties": {
+          "summary": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+          "changed_files": {"$ref": "common.schema.json#/$defs/stringArray"},
+          "plan_links": {"$ref": "common.schema.json#/$defs/stringArray"},
+          "tests_changed": {"$ref": "common.schema.json#/$defs/stringArray"},
+          "test_results": {"$ref": "common.schema.json#/$defs/stringArray"},
+          "deviations": {"$ref": "common.schema.json#/$defs/stringArray"},
+          "residual_issues": {"$ref": "common.schema.json#/$defs/stringArray"}
+        }
+      }
+    }}
+  ]
+}

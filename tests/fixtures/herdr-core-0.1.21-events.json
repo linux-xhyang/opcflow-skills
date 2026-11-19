@@ -1,0 +1,26 @@
+{
+  "core_version": "0.1.21",
+  "protocol_generation": 1,
+  "sanitized": true,
+  "schema_sha256": "b26260b211a0839a78fb6a5107a682e2ada3f418d4f678e05291e02c57bb1256",
+  "source": "isolated-live-core-t3",
+  "notifications": [
+    {
+      "method": "event",
+      "params": {
+        "data": {
+          "name": "hf_probe",
+          "version": 1
+        },
+        "seq": 1,
+        "type": "doc"
+      }
+    },
+    {
+      "method": "heartbeat",
+      "params": {
+        "seq": 1
+      }
+    }
+  ]
+}

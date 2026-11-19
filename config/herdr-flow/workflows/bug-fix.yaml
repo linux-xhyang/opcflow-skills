@@ -1,0 +1,124 @@
+schema_version: herdr-flow.workflow-source@1
+id: bug-fix
+version: 1.0.0
+definition:
+  initial_stage: analysis
+  stages:
+    - id: analysis
+      role: analyzer
+      template: bug-analyzer
+      artifact_schema: analysis@1.0
+      gate: analysis@1
+      needs: []
+      concurrency_group: null
+      transitions:
+        ready_for_fix:
+          target: fix
+          counter: null
+        human_required:
+          target: $human_required
+          counter: null
+    - id: fix
+      role: developer
+      template: bug-developer
+      artifact_schema: change@1.0
+      gate: change@1
+      needs:
+        - analysis
+      concurrency_group: null
+      transitions:
+        ready_for_validation:
+          target: $concurrency:validation
+          counter: null
+        human_required:
+          target: $human_required
+          counter: null
+    - id: review
+      role: reviewer
+      template: bug-reviewer
+      artifact_schema: review@1.0
+      gate: review@1
+      needs:
+        - fix
+      concurrency_group: validation
+      transitions:
+        passed:
+          target: $join:validation
+          counter: null
+        repair_required:
+          target: $join:validation
+          counter: null
+        human_required:
+          target: $join:validation
+          counter: null
+    - id: test
+      role: tester
+      template: bug-tester
+      artifact_schema: test@1.0
+      gate: test@1
+      needs:
+        - fix
+      concurrency_group: validation
+      transitions:
+        passed:
+          target: $join:validation
+          counter: null
+        repair_required:
+          target: $join:validation
+          counter: null
+        retry_test:
+          target: $join:validation
+          counter: null
+        human_required:
+          target: $join:validation
+          counter: null
+    - id: commit
+      role: committer
+      template: bug-committer
+      artifact_schema: commit@1.0
+      gate: commit@1
+      needs:
+        - review
+        - test
+      concurrency_group: null
+      transitions:
+        run_succeeded:
+          target: $succeeded
+          counter: null
+        human_required:
+          target: $human_required
+          counter: null
+  concurrency:
+    - id: validation
+      members:
+        - review
+        - test
+      ready_when: all_members_ready
+      complete_when: all_members_terminal
+      gate: validation-join@1
+      transitions:
+        ready_for_commit:
+          target: commit
+          counter: null
+        repair_required:
+          target: fix
+          counter: repair_cycle
+        retry_test:
+          target: test
+          counter: environment_retry
+        human_required:
+          target: $human_required
+          counter: null
+  counters:
+    format_repair:
+      initial: 0
+      maximum: 1
+    environment_retry:
+      initial: 0
+      maximum: 1
+    repair_cycle:
+      initial: 0
+      maximum: 2
+  escalation_targets:
+    human_required:
+      run_state: human_required

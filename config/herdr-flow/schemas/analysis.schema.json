@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "herdr-flow://schemas/analysis@1.0",
+  "x-herdr-schema-identity": "analysis@1.0",
+  "x-herdr-semantic-version": "1.0.0",
+  "x-herdr-runtime-validator": "herdr_flow.artifacts.ArtifactRegistry.bug",
+  "allOf": [
+    {"$ref": "common.schema.json#/$defs/envelope"},
+    {
+      "properties": {
+        "schema_version": {"const": "1.0"},
+        "artifact_type": {"const": "analysis"},
+        "outcome": {"enum": ["confirmed", "insufficient_evidence", "not_reproduced", "high_risk"]},
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["root_cause", "locations", "investigation", "evidence", "affected_scope", "repair_plan", "risks", "unknowns", "confidence"],
+          "properties": {
+            "root_cause": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+            "locations": {"$ref": "common.schema.json#/$defs/stringArray"},
+            "investigation": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+            "evidence": {"$ref": "common.schema.json#/$defs/evidenceArray"},
+            "affected_scope": {"$ref": "common.schema.json#/$defs/stringArray"},
+            "repair_plan": {"$ref": "common.schema.json#/$defs/stringArray"},
+            "risks": {"$ref": "common.schema.json#/$defs/stringArray"},
+            "unknowns": {"$ref": "common.schema.json#/$defs/stringArray"},
+            "confidence": {"enum": ["low", "medium", "high"]}
+          }
+        }
+      }
+    }
+  ]
+}

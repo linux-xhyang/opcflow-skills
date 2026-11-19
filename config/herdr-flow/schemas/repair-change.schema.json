@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "herdr-flow://schemas/repair-change@1.0",
+  "x-herdr-schema-identity": "repair-change@1.0",
+  "x-herdr-semantic-version": "1.0.0",
+  "x-herdr-runtime-validator": "herdr_flow.artifacts.ArtifactRegistry.bug",
+  "allOf": [
+    {"$ref": "common.schema.json#/$defs/envelope"},
+    {"properties": {
+      "schema_version": {"const": "1.0"}, "artifact_type": {"const": "repair-change"},
+      "outcome": {"enum": ["implemented", "blocked"]},
+      "payload": {"type": "object", "additionalProperties": false,
+        "required": ["source_bundle", "source_fingerprint", "new_fingerprint", "changed_files", "dispositions"],
+        "properties": {
+          "source_bundle": {"$ref": "common.schema.json#/$defs/artifactReference"},
+          "source_fingerprint": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+          "new_fingerprint": {"$ref": "common.schema.json#/$defs/nullableString"},
+          "changed_files": {"$ref": "common.schema.json#/$defs/stringArray"},
+          "dispositions": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+            "required": ["item_id", "status", "changed_paths", "explanation", "verification"],
+            "properties": {
+              "item_id": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+              "status": {"enum": ["fixed", "not_reproduced", "disputed", "deferred", "out_of_scope"]},
+              "changed_paths": {"$ref": "common.schema.json#/$defs/stringArray"},
+              "explanation": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+              "verification": {"$ref": "common.schema.json#/$defs/stringArray"}
+            }}}
+        }
+      }
+    }}
+  ]
+}

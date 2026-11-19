@@ -1,0 +1,45 @@
+schema_version: herdr-flow.project-profile@1
+id: spatial-runtime
+workspaces:
+  analysis_skills:
+    responsibility: issue intake, evidence collection, and diagnosis skills
+  target:
+    responsibility: Spatial Runtime source under diagnosis and repair
+  test_provider:
+    responsibility: managed PUI test cases, orchestration, and device protocol
+instructions:
+  - workspace: target
+    path: AGENTS.md
+  - workspace: test_provider
+    path: AGENTS.md
+skills:
+  - id: meego-analyzer
+    workspace: analysis_skills
+    path: .trae/skills/meego-analyzer/SKILL.md
+test_entries:
+  - id: smartest-task-manager
+    workspace: test_provider
+    path: .trae/skills/smartest-task-manager/scripts/task_manager.py
+command_allowlists:
+  build:
+    - [just, pack]
+    - [just, build_runtime]
+  test:
+    - [smartest-task-manager, validate]
+    - [smartest-task-manager, plan]
+    - [smartest-task-manager, claim]
+    - [smartest-task-manager, heartbeat]
+    - [smartest-task-manager, update]
+    - [smartest-task-manager, release]
+external_state:
+  - id: pui-managed-test-device
+    workspace: test_provider
+    protocol: smartest-task-manager
+    obligations:
+      - validate and plan before dispatch
+      - claim before execution and retain the returned worker_id and lease_token
+      - heartbeat the active lease while work remains running
+      - write back results through update and validate the resulting state
+      - release the active claim after writeback
+      - restore every temporary device mutation and verify teardown before passing
+      - never use --keep-device

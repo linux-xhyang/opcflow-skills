@@ -1,0 +1,232 @@
+# Role, Permission, and Agent Provider Policy
+
+This policy defines the five execution roles in the first `bug-fix` Workflow,
+their authority, and how Herdr templates launch certified Agent providers.
+Workflow stages and Gates remain provider-independent.
+
+## Roles
+
+The first version has exactly five execution roles:
+
+- Bug Analyzer
+- Developer
+- Reviewer
+- Tester
+- Committer
+
+The deterministic Coordinator is not an Agent role. There is no Triage Agent;
+ambiguous semantic decisions escalate to a human.
+
+No role may start a child Agent in the first version. Coordinator-owned Stages
+are the only unit of delegation and concurrency.
+
+## Permission matrix
+
+| Role | Read source | Modify source | Execute | Local commit | Artifact |
+| --- | --- | --- | --- | --- | --- |
+| Bug Analyzer | Yes | No | Read-only diagnosis and evidence collection | No | `analysis.json` |
+| Developer | Yes | Task-scoped implementation and tests | Build, test, diagnose | No | `change.json` |
+| Reviewer | Yes | No | Read-only inspection | No | `review.json` |
+| Tester | Yes | No | Required tests and one policy-approved rerun | No | `test.json` |
+| Committer | Yes | No | Git inspection, allowed staging, one commit | One local commit | `commit.json` |
+
+### Bug Analyzer
+
+The Analyzer reads the request, repository, history, supplied logs, and other
+authorized evidence. It may run diagnostics that cannot modify source. It
+cannot implement a fix, commit, change global tooling, or expand the task.
+
+### Developer
+
+The Developer may edit only task-owned implementation and test files. It may
+run the builds, tests, and diagnostics needed to produce a Change Artifact. It
+cannot create a commit, push, alter Workflow configuration, or delegate.
+
+### Reviewer
+
+The Reviewer reads the exact candidate fingerprint and relevant context. It
+cannot fix findings or modify source. Its only durable output is the Review
+Artifact and referenced evidence.
+
+### Tester
+
+The Tester executes the commands required by the Run and classifies failures.
+It may write only its Attempt output plus explicitly configured scratch and
+cache roots. It cannot repair implementation code or commit.
+
+### Committer
+
+The Committer verifies the already-approved candidate, stages only the
+allowlisted task-owned paths, and creates one local commit. It cannot edit
+source, repair findings, amend or reset history, switch branches, push, merge,
+or open a pull request.
+
+## Template and provider separation
+
+Herdr-native Markdown templates contain provider-independent role instructions
+and the Artifact contract expected from that role. Their commands invoke one
+wrapper owned by `herdr-flow`, for example:
+
+```yaml
+command: herdr-flow agent launch --role reviewer
+```
+
+The Coordinator resolves provider, model, permission profile, working roots,
+Run, Stage, Attempt, and Artifact target, then supplies them to the wrapper
+through the launch environment. The wrapper performs a final `exec` of the
+certified provider command.
+
+Stage order, Gate logic, retries, and Transitions never appear in a role
+template or provider profile.
+
+## Provider configuration
+
+Portable defaults live in:
+
+```text
+config/herdr-flow/providers.yaml
+```
+
+Machine-local overrides live in:
+
+```text
+~/.config/herdr-flow/providers.local.yaml
+```
+
+The local file may override executable paths, provider selection, exact model,
+and named permission profiles. Neither file may contain credentials.
+
+Configuration resolves in this order, from highest to lowest precedence:
+
+1. explicit Run CLI override;
+2. Workflow Stage Agent configuration;
+3. user-local provider override;
+4. repository provider defaults;
+5. the provider's native default model.
+
+The first version uses explicit provider/model pairs. It does not invent a
+cross-provider quality tier such as `high` or `fast`.
+
+## TRAE CLI provider
+
+TRAE CLI is the default provider. Its wrapper starts the interactive process
+with:
+
+```text
+traecli --no-daemon ...
+```
+
+`--no-daemon` is mandatory: execution, current directory, terminal status, and
+lifecycle must remain inside the Herdr terminal rather than moving to the
+shared background server.
+
+The wrapper adds the resolved `--model`, `--sandbox`, `--permission-mode`,
+`--cd`, and tool allow/deny arguments. It never uses `--yolo`,
+`danger-full-access`, or `bypass_permissions`. It never requests a Trae-created
+worktree because the Run uses the caller-supplied working directory.
+
+The inspected TRAE CLI 0.216.0-alpha.3 build exposes `--no-daemon` and contains
+native OSC 7501 Herdr status reporting. A real compatibility probe is still
+required before the exact executable/profile pair is certified.
+
+## Claude provider
+
+Claude remains configurable, but it is not automatically eligible merely
+because a Herdr template can start it. The inspected Claude 2.1.223 executable
+did not expose an OSC 7501 marker.
+
+Claude can enter automatic Workflow use only after its exact executable,
+version, and permission profile pass the same live compatibility probe as TRAE
+CLI, either natively or through a reliable status wrapper. Before certification
+it may be launched manually with Claude's native `manual` permission mode but
+cannot advance an automated Stage.
+
+## Writable-root profiles
+
+Read-only-source roles use the Stage Attempt directory as their writable Agent
+root. The repository is supplied as read-only input.
+
+- Analyzer and Reviewer receive only the Attempt output root.
+- Tester also receives explicit scratch and cache roots.
+- Developer receives the caller-provided repository as its task-scoped writable
+  root plus a stable Developer outbox parent. Each semantic Attempt receives a
+  distinct candidate target beneath that outbox; accepted candidates and
+  Artifacts are copied into Coordinator-owned immutable storage outside the
+  reusable Agent write root.
+- Committer receives a Git-only capability profile with file-edit tools denied.
+  Stage and commit permissions must be literal separator-protected path/file
+  commands derived from the frozen task pathspec; wildcard or shell-control
+  patterns are rejected. The commands use an Attempt-local prepared
+  `GIT_INDEX_FILE`, so caller-staged state cannot enter the Committer index.
+
+The Provider executable and the certification root are outside every
+Agent-controlled writable, generated, scratch, and cache root. A resolved
+overlap in either direction rejects the launch context.
+
+If a provider or platform cannot prove this separation, that profile is not
+certified. The workflow cannot silently replace capability enforcement with a
+prompt saying "do not modify files".
+
+Exact pre-existing-change ownership and writable path rules are defined by the
+[workspace-safety contract](WORKSPACE_SAFETY.md).
+
+## Provider certification
+
+The tier, evidence, fingerprint, freshness, and deployment-acceptance rules are
+defined by the
+[Coordinator Verification and Acceptance Contract](TEST_ACCEPTANCE.md).
+
+`herdr-flow doctor providers` certifies a tuple of:
+
+- executable path;
+- provider CLI version;
+- launch profile.
+
+The probe must verify:
+
+- template first-message delivery reports `sent=true`;
+- the Agent reports working and later done or idle with an advancing turn;
+- the Artifact root is writable;
+- source and Git permissions match the role profile;
+- auth, trust, permission, and question blocks are detectable;
+- termination and event-observer reconnection behave correctly.
+
+A version, path, or profile change invalidates the certification. Workflow
+start fails with a provider-readiness error until the new tuple passes.
+The executable is rehashed before readiness, after readiness, and immediately
+before final execution. Certification directories are private
+Coordinator-owned `0700` directories; record files are non-symlink,
+single-link, Coordinator-owned `0400` files. Metadata drift fails closed.
+
+## Fallback policy
+
+There is no silent cross-provider fallback. Authentication, quota, model,
+provider, or certification failure produces `human_required` because a switch
+can change permissions, cost, and behavior.
+
+Provider-native model fallback is disabled by default. If explicitly enabled
+in a provider profile, the actual provider and model used are recorded in the
+Run and every resulting Artifact provenance record.
+
+## Network and credentials
+
+Agent tool network access and Web search are disabled by default. Provider
+transport to its model service is not equivalent to granting network tools.
+
+A Run that needs external evidence must explicitly grant network capability to
+the named Stage. Credentials come only from the provider's native authenticated
+state or environment injection and never appear in Workflow configuration,
+Artifacts, logs, or provider YAML.
+
+Roles cannot modify provider login, MCP, plugin, hook, skill, or global CLI
+configuration.
+
+## Violation handling
+
+The Coordinator compares Git, filesystem, terminal, and Artifact state before
+and after every Stage. Any source change by a read-only role, out-of-scope
+Developer change, unauthorized Git operation, or unexpected Committer output
+produces `human_required`.
+
+The Coordinator does not automatically reset, delete, or overwrite the
+violation because the affected state may include pre-existing user work.

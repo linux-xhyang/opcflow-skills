@@ -1,8 +1,8 @@
 # opcflow-skills
 
-个人技能库、Herdr 配置与实现中的 `herdr-flow` Coordinator。三部分可独立使用：
-skills 和 Herdr 分别由专用部署脚本管理；`herdr-flow` 目前只作为源码和验证目标，
-不由部署脚本安装生产配置。
+个人技能库、Herdr 配置与 `herdr-flow` Coordinator。三部分可独立使用：
+skills 由专用脚本部署；`deploy-herdr.sh` 分别管理 Herdr app 配置子系统，并以
+事务方式构建、安装和激活 `herdr-flow` release 与受管 Herdr 原生模板。
 
 ## 个人技能
 
@@ -50,7 +50,7 @@ skills 和 Herdr 分别由专用部署脚本管理；`herdr-flow` 目前只作�
 | [`config/herdr-mod/`](config/herdr-mod) | Herdr 自定义 mods。 |
 | [`config/herdr-layout/`](config/herdr-layout) | `emacs-main` 等布局配置。 |
 | [`config/herdr-app/`](config/herdr-app) | 应用快捷键配置。 |
-| [`config/herdr-core/`](config/herdr-core) | Herdr Core 配置。 |
+| [`config/herdr-core/`](config/herdr-core) | 随 `herdr-flow` release 发布的受管 Herdr 原生角色模板源。 |
 | [`config/herdr-flow/`](config/herdr-flow) | portable Bug Workflow、schema、Project Profile 与 TRAE 默认配置。 |
 | [`deploy-herdr.sh`](deploy-herdr.sh) | 独立部署 Herdr 配置。 |
 
@@ -59,6 +59,7 @@ skills 和 Herdr 分别由专用部署脚本管理；`herdr-flow` 目前只作�
 ```bash
 ./deploy-herdr.sh             # 部署 Herdr，并切换到 emacs-main layout
 ./deploy-herdr.sh --dry-run   # 预览 Herdr deploy
+./deploy-herdr.sh --allow-dirty # 显式部署独立身份的 development release
 ./deploy-herdr.sh --no-switch # 部署 Herdr，但不切换当前 layout
 
 ./deploy.sh                   # 兼容入口：依次部署 skills 与 Herdr
@@ -71,7 +72,36 @@ skills 和 Herdr 分别由专用部署脚本管理；`herdr-flow` 目前只作�
 | `deploy-herdr.sh` | `config/herdr-layout/*.json` | 软链接到 `~/.config/herdr-app/layouts` |
 | `deploy-herdr.sh` | `config/herdr-app/keys.json` | 增量合并，保留已有快捷键与冲突项 |
 | `deploy-herdr.sh` | `config/herdr-app/programs.json` | 增量合并到 `~/.config/herdr-app/programs.json`，注册自定义 agent/program |
-| `deploy-herdr.sh` | `config/herdr-core` | 复制到 `${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core` |
+| `deploy-herdr.sh` | `herdr-flow` release 与 `config/herdr-core` | 离线构建不可变 release；逐文件管理模板，并在最后原子切换 `current` |
+
+脚本不会再把 `config/herdr-core` 整目录覆盖到用户配置。事务 preflight 会拒绝
+不受管的同名文件、用户已经编辑的受管模板、路径逃逸、权限异常、不支持的平台或
+解释器，以及未显式允许的 dirty 输入。`--dry-run` 执行完整只读 preflight，
+不会留下 lock、journal、backup、release 或模板写入。
+
+### `herdr-flow` 部署运维
+
+```bash
+./deploy-herdr.sh rollback TARGET
+./deploy-herdr.sh recover --complete OPERATION_ID
+./deploy-herdr.sh recover --rollback OPERATION_ID
+./deploy-herdr.sh doctor
+./deploy-herdr.sh diagnose OPERATION_ID
+./deploy-herdr.sh gc                     # 只生成 content-addressed GC 计划
+./deploy-herdr.sh gc PLAN_DIGEST         # 执行完全相同的计划
+./deploy-herdr.sh support-bundle OUTPUT
+```
+
+release 默认位于 `${XDG_DATA_HOME:-$HOME/.local/share}/herdr-flow/releases`，
+稳定入口通过 `current` 软链接解析；部署 journal、receipt 与 backup 位于
+`${XDG_STATE_HOME:-$HOME/.local/state}/herdr-flow/deployments`。激活只影响之后启动
+的进程，不会重启 Herdr Core、终止 terminal、修改 Run/项目仓库、本机 override、
+凭据或设备状态。激活后脚本会提示操作者按需手工 reload/restart Core。
+
+部署命令的稳定退出类为：`0` 成功、`2` 用法错误、`4` busy/ownership/plan
+冲突、`10` readiness/platform/config/build 失败、`23` durable state 损坏、
+歧义或需要显式恢复、`70` 未预期内部错误。完整合同见
+[Deployment, Compatibility, and Operability Contract](docs/herdr-flow/DEPLOYMENT_OPERABILITY.md)。
 
 ### 自定义 mods
 
@@ -99,14 +129,15 @@ skills 和 Herdr 分别由专用部署脚本管理；`herdr-flow` 目前只作�
 `herdr-flow` 是薄型、确定性的 Coordinator，业务真相保存在本地 durable Run
 store，而非 Herdr 文档。当前已覆盖：版本化配置与 project binding、Run/Artifact/
 journal/operation recovery、structured JSON-RPC Herdr Core adapter、Workspace
-安全与精确 Git effect、Provider capability qualification，以及 `bug-fix@1.0.0`
-的静态 workflow/Gate/Stage 生命周期和 durable Bug validation/repair/escalation
-loop。CLI 启动与恢复入口仍由后续 Wayfinder ticket 交付。
+安全与精确 Git effect、Provider capability qualification、前台 CLI 启动/恢复/控制，
+以及 `bug-fix@1.0.0` 的静态 workflow/Gate/Stage 生命周期和 durable Bug
+validation/repair/escalation loop。
 
 实现范围、尚未启用的能力和交付顺序以
 [Wayfinder implementation map](docs/wayfinder/herdr-flow-implementation/map.md)
 为准。当前已提供 `bug-fix@1.0.0` portable 生产配置和五个 Herdr 原生角色模板；
-`deploy*.sh` 尚不会安装或启用 Coordinator，部署事务仍由后续 ticket 交付。
+`deploy-herdr.sh` 会离线构建并事务化激活 Coordinator release，但不会自动启动
+Coordinator、Core、Provider 或 Run。
 
 ### 只读诊断
 
@@ -131,29 +162,39 @@ portable Provider 配置时，Provider doctor 会以 exit 10 返回脱敏的
 
 ```bash
 PYTHONPATH=src python3 -m unittest \
+  tests.test_acceptance \
+  tests.test_artifacts \
+  tests.test_bug_loop \
+  tests.test_cli_runtime \
   tests.test_cli_version \
-  tests.test_deterministic_primitives \
   tests.test_configuration \
   tests.test_configuration_doctor \
-  tests.test_run_store \
-  tests.test_run_store_records \
-  tests.test_run_store_inspection \
-  tests.test_run_store_faults \
-  tests.test_herdr_connection \
+  tests.test_control \
+  tests.test_deploy_script \
+  tests.test_deployment \
+  tests.test_deterministic_primitives \
+  tests.test_future_workflow_seams \
+  tests.test_gates \
   tests.test_herdr_adapter \
+  tests.test_herdr_connection \
   tests.test_herdr_fake_core \
-  tests.test_herdr_live_core \
-  tests.test_workspace \
-  tests.test_workspace_set \
+  tests.test_portable_configuration \
   tests.test_provider_launcher \
   tests.test_providers \
-  tests.test_workflow \
-  tests.test_artifacts \
-  tests.test_gates \
+  tests.test_run_store \
+  tests.test_run_store_faults \
+  tests.test_run_store_inspection \
+  tests.test_run_store_records \
+  tests.test_runtime \
+  tests.test_shared_contracts \
   tests.test_stage_executor \
-  tests.test_bug_loop \
-  tests.test_acceptance -v
-python3 -m unittest tests.test_wheel_installation -v
+  tests.test_workflow \
+  tests.test_workspace \
+  tests.test_workspace_set -v
+
+UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}" \
+  UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never PYTHONPATH=src \
+  python3 -m unittest tests.test_wheel_installation -v
 ```
 
 Wheel 测试使用 `UV_OFFLINE=1` 与本机现有 uv cache，在临时目录中分别创建

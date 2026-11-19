@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "herdr-flow"
+version = "0.1.0"
+description = "Thin deterministic coordinator for Herdr engineering workflows"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = ["PyYAML==6.0.3"]
+
+[project.scripts]
+herdr-flow = "herdr_flow.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["herdr_flow*"]

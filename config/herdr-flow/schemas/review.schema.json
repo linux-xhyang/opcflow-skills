@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "herdr-flow://schemas/review@1.0",
+  "x-herdr-schema-identity": "review@1.0",
+  "x-herdr-semantic-version": "1.0.0",
+  "x-herdr-runtime-validator": "herdr_flow.artifacts.ArtifactRegistry.bug",
+  "allOf": [
+    {"$ref": "common.schema.json#/$defs/envelope"},
+    {"properties": {
+      "schema_version": {"const": "1.0"}, "artifact_type": {"const": "review"},
+      "outcome": {"enum": ["passed", "changes_required", "blocked"]},
+      "payload": {
+        "type": "object", "additionalProperties": false,
+        "required": ["reviewed_fingerprint", "findings"],
+        "properties": {
+          "reviewed_fingerprint": {"$ref": "common.schema.json#/$defs/nullableString"},
+          "findings": {"type": "array", "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "severity", "category", "file", "line", "problem", "failure_scenario", "evidence", "suggested_repair"],
+            "properties": {
+              "id": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+              "severity": {"enum": ["blocking", "warning", "note"]},
+              "category": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+              "file": {"$ref": "common.schema.json#/$defs/nullableString"},
+              "line": {"type": ["integer", "null"], "minimum": 1},
+              "problem": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+              "failure_scenario": {"$ref": "common.schema.json#/$defs/nonEmptyString"},
+              "evidence": {"$ref": "common.schema.json#/$defs/evidenceArray"},
+              "suggested_repair": {"$ref": "common.schema.json#/$defs/nullableString"}
+            }
+          }}
+        }
+      }
+    }}
+  ]
+}

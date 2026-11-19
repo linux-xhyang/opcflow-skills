@@ -1,0 +1,26 @@
+schema_version: herdr-flow.schema-registry@1
+schemas:
+  - id: analysis@1.0
+    version: 1.0.0
+    path: schemas/analysis.schema.json
+  - id: change@1.0
+    version: 1.0.0
+    path: schemas/change.schema.json
+  - id: review@1.0
+    version: 1.0.0
+    path: schemas/review.schema.json
+  - id: test@1.0
+    version: 1.0.0
+    path: schemas/test.schema.json
+  - id: commit@1.0
+    version: 1.0.0
+    path: schemas/commit.schema.json
+  - id: repair-change@1.0
+    version: 1.0.0
+    path: schemas/repair-change.schema.json
+  - id: feedback-bundle@1.0
+    version: 1.0.0
+    path: schemas/feedback-bundle.schema.json
+  - id: bug-result@1.0
+    version: 1.0.0
+    path: schemas/bug-result.schema.json
