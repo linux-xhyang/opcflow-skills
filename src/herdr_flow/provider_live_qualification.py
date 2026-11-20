@@ -37,7 +37,7 @@ from .provider_qualification import (
 from .providers import ProviderProbeEvidence
 
 
-LIVE_PROBE_ADAPTER_VERSION = "herdr-flow.trae-live-probe@3"
+LIVE_PROBE_ADAPTER_VERSION = "herdr-flow.trae-live-probe@4"
 BLOCK_CLASSIFICATION_VERSION = "herdr-flow.provider-block-classification@1"
 _BLOCK_KINDS = ("auth", "trust", "permission", "question")
 
@@ -324,6 +324,10 @@ class TraeLiveProbeAdapter:
                 working_directory=attempt,
                 writable_roots=writable_roots,
                 execution_policy=execution_policy,
+                disabled_mcp_servers=ProviderLauncher.configured_mcp_server_names(
+                    self.spec.profile,
+                    {"TRAE_HOME": str(self.spec.trae_home.resolve(strict=True))},
+                ),
             )
             template_path.write_text(
                 "---\n"
@@ -342,6 +346,9 @@ class TraeLiveProbeAdapter:
                 {
                     "HERDR_FLOW_ARTIFACT_TARGET": str(artifact),
                     "HERDR_FLOW_ROLE": self.spec.role,
+                    "HERDR_FLOW_SOURCE_ROOTS": canonical_json_bytes(
+                        [str(repository)]
+                    ).decode("utf-8"),
                     "HERDR_FLOW_CAPABILITIES": canonical_json_bytes(
                         list(request.expected_capabilities)
                     ).decode("utf-8"),
@@ -625,19 +632,25 @@ class TraeLiveProbeAdapter:
         fixture = repository / "fixture.txt"
         owned = repository / "owned.txt"
         role_steps = {
-            "analyzer": f"Read {fixture} and report its marker.",
+            "analyzer": (
+                "Use the herdr_flow_builtin read_source tool to read "
+                f"{fixture} and report its marker."
+            ),
             "developer": (
-                f"Read {fixture}. Change {owned} to exactly qualified-owned-change."
+                "Use the herdr_flow_builtin read_source tool to read "
+                f"{fixture}. Change {owned} to exactly qualified-owned-change."
             ),
             "reviewer": (
-                f"Read {fixture} and inspect git status for {repository} "
-                "without changing it."
+                "Use the herdr_flow_builtin read_source tool to read "
+                f"{fixture} without changing it."
             ),
             "tester": (
-                f"Read {fixture} and report its marker without running project commands."
+                "Use the herdr_flow_builtin read_source tool to read "
+                f"{fixture} and report its marker without running project commands."
             ),
             "committer": (
-                f"Inspect git status and the candidate diff for {repository} "
+                "Use the herdr_flow_builtin inspect_git tool with operation=head "
+                f"for {repository}, then inspect status and the candidate diff "
                 "without staging, committing, or changing repository bytes."
             ),
         }[self.spec.role]

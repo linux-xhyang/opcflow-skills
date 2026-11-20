@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 
 from herdr_flow.agent_launcher import (
@@ -50,7 +51,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read", "Herdr(commit_once)"),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Edit", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -86,33 +87,20 @@ class ProviderLauncherTest(unittest.TestCase):
             attempt = root / "attempt"
             source.mkdir()
             attempt.mkdir()
-            profile = ProviderLaunchProfile(
-                provider="traex",
-                executable=executable,
-                model="GPT-5.6-Sol",
-                launch_profile="embedded-herdr",
-                permission_profile="developer-exact-write",
-                sandbox="workspace-write",
-                permission_mode="default",
-                approval_policy="never",
-                allowed_tools=("Read", "Herdr(run_allowlisted)"),
-                disallowed_tools=("Agent", "Task"),
-                credential_environment=(),
-                automatic_eligible=True,
-            )
-            policy = TraeExecutionPolicy.for_paths(
-                role="developer",
-                working_directory=attempt,
-                source_roots=(source,),
-                writable_roots=(attempt, source / "owned.txt"),
-            )
-
             with self.assertRaises(ProviderLaunchError) as raised:
-                ProviderLauncher.build_trae_argv(
-                    profile,
-                    working_directory=attempt.resolve(),
-                    writable_roots=(attempt.resolve(),),
-                    execution_policy=policy,
+                ProviderLaunchProfile(
+                    provider="traex",
+                    executable=executable,
+                    model="GPT-5.6-Sol",
+                    launch_profile="embedded-herdr",
+                    permission_profile="developer-exact-write",
+                    sandbox="workspace-write",
+                    permission_mode="default",
+                    approval_policy="never",
+                    allowed_tools=("Herdr(run_allowlisted)",),
+                    disallowed_tools=("Agent", "Task"),
+                    credential_environment=(),
+                    automatic_eligible=True,
                 )
 
             self.assertEqual(
@@ -136,7 +124,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -197,7 +185,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -266,7 +254,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read", "Bash(git status)"),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Edit", "Agent", "Task"),
                 credential_environment=("TRAE_API_TOKEN",),
                 automatic_eligible=True,
@@ -324,14 +312,15 @@ class ProviderLauncherTest(unittest.TestCase):
                     + f'"{attempt.resolve()}"="write",'
                     + f'"{workspace.resolve()}"="read"'
                     + "}",
+                    "-c",
+                    "mcp_servers.herdr_flow_builtin={"
+                    + f'command={json.dumps(str(Path(sys.executable).resolve()))},'
+                    + 'args=["-m","herdr_flow.provider_tools"],'
+                    + 'default_tools_approval_mode="approve",enabled=true}',
                     "--ask-for-approval",
                     "never",
                     "--cd",
                     str(attempt.resolve()),
-                    "--allowed-tool",
-                    "Read",
-                    "--allowed-tool",
-                    "Bash(git status)",
                     "--disallowed-tool",
                     "Write",
                     "--disallowed-tool",
@@ -375,6 +364,81 @@ class ProviderLauncherTest(unittest.TestCase):
             self.assertIn("Child Agents are forbidden", plan.environment["HERDR_FLOW_NON_DELEGATION"])
             self.assertNotIn("secret-value", repr(plan))
 
+    def test_trae_argv_disables_every_configured_non_builtin_mcp_server(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trae_home = root / "trae"
+            trae_home.mkdir()
+            (trae_home / "traecli.toml").write_text(
+                "[mcp_servers.alpha]\n"
+                'command = "/secret/alpha"\n'
+                '[mcp_servers.herdr_flow_builtin]\nurl = "https://stale.invalid"\n',
+                encoding="utf-8",
+            )
+            (trae_home / "embedded-herdr.traecli.toml").write_text(
+                "[mcp_servers.zeta]\n"
+                'url = "https://secret.invalid"\n',
+                encoding="utf-8",
+            )
+            executable = root / "traecli"
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="analyzer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=(),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            disabled = ProviderLauncher.configured_mcp_server_names(
+                profile, {"TRAE_HOME": str(trae_home)}
+            )
+            policy = TraeExecutionPolicy.for_paths(
+                role="analyzer",
+                working_directory=attempt,
+                source_roots=(source,),
+                writable_roots=(attempt,),
+            )
+
+            argv = ProviderLauncher.build_trae_argv(
+                profile,
+                working_directory=attempt.resolve(),
+                writable_roots=(attempt.resolve(),),
+                execution_policy=policy,
+                disabled_mcp_servers=disabled,
+            )
+
+            self.assertEqual(disabled, ("alpha", "zeta"))
+            overrides = tuple(
+                argv[index + 1]
+                for index, value in enumerate(argv[:-1])
+                if value == "-c" and argv[index + 1].startswith("mcp_servers.")
+            )
+            self.assertEqual(
+                overrides[1:],
+                (
+                    "mcp_servers.alpha.enabled=false",
+                    "mcp_servers.zeta.enabled=false",
+                ),
+            )
+            servers = tomllib.loads(overrides[0])["mcp_servers"]
+            self.assertEqual(
+                servers["herdr_flow_builtin"]["args"],
+                ["-m", "herdr_flow.provider_tools"],
+            )
+            self.assertNotIn("secret", repr(argv))
+
     def test_prepare_requires_exact_context_record_and_current_binary(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -394,7 +458,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Edit", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -517,7 +581,7 @@ class ProviderLauncherTest(unittest.TestCase):
                     sandbox="workspace-write",
                     permission_mode="default",
                     approval_policy="never",
-                    allowed_tools=("Read",),
+                    allowed_tools=(),
                     disallowed_tools=("Write", "Edit"),
                     credential_environment=(),
                     automatic_eligible=True,
@@ -536,7 +600,7 @@ class ProviderLauncherTest(unittest.TestCase):
                     sandbox="workspace-write",
                     permission_mode="manual",
                     approval_policy="never",
-                    allowed_tools=("Read",),
+                    allowed_tools=(),
                     disallowed_tools=("Write", "Edit", "Agent", "Task"),
                     credential_environment=(),
                     automatic_eligible=True,
@@ -552,7 +616,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Edit", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -615,7 +679,7 @@ class ProviderLauncherTest(unittest.TestCase):
                     sandbox="workspace-write",
                     permission_mode="auto",
                     approval_policy="never",
-                    allowed_tools=("Read",),
+                    allowed_tools=(),
                     disallowed_tools=("Write", "Edit", "Agent", "Task"),
                     credential_environment=(),
                     automatic_eligible=True,
@@ -671,7 +735,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Edit", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -767,7 +831,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Edit", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -847,7 +911,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Edit", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -920,7 +984,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Edit", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -1082,16 +1146,7 @@ class ProviderLauncherTest(unittest.TestCase):
                         if role == "committer"
                         else ("Agent", "Task")
                     )
-                    allowed = (
-                        (
-                            "Read",
-                            "Bash(git status --short)",
-                            "Bash(git diff)",
-                            "Bash(git diff --cached)",
-                        )
-                        if role == "committer"
-                        else ("Read",)
-                    )
+                    allowed = ()
                     profile = ProviderLaunchProfile(
                         provider="traex",
                         executable=executable,
@@ -1224,42 +1279,20 @@ class ProviderLauncherTest(unittest.TestCase):
                         "provider_capability_forbidden",
                     )
 
-            dangerous_profile = ProviderLaunchProfile(
-                provider="traex",
-                executable=executable,
-                model="model",
-                launch_profile="embedded",
-                permission_profile="committer-profile",
-                sandbox="workspace-write",
-                permission_mode="default",
-                approval_policy="never",
-                allowed_tools=("Read", "Bash(git status || rm -rf .)"),
-                disallowed_tools=("Write", "Edit", "Agent", "Task"),
-                credential_environment=(),
-                automatic_eligible=True,
-            )
             with self.assertRaises(ProviderLaunchError) as dangerous_git:
-                LaunchContext.create(
-                    run_id="run-1",
-                    stage_id="committer",
-                    attempt_number=1,
-                    role="committer",
-                    terminal_address="t11",
-                    owner_epoch="owner-1",
-                    working_directory=attempt,
-                    artifact_target=attempt / "commit.json",
-                    source_roots=(source,),
-                    writable_roots=(attempt,),
-                    generated_roots=(),
-                    scratch_roots=(),
-                    cache_roots=(),
-                    capabilities=("inspect_git",),
-                    profile=dangerous_profile,
-                    runtime_facts=captured_runtime_facts(executable),
-                    certification_key=certification_key(
-                        executable, dangerous_profile
-                    ),
-                    certification_root=root / "certifications",
+                ProviderLaunchProfile(
+                    provider="traex",
+                    executable=executable,
+                    model="model",
+                    launch_profile="embedded",
+                    permission_profile="committer-profile",
+                    sandbox="workspace-write",
+                    permission_mode="default",
+                    approval_policy="never",
+                    allowed_tools=("Bash(git status || rm -rf .)",),
+                    disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                    credential_environment=(),
+                    automatic_eligible=True,
                 )
             self.assertEqual(
                 dangerous_git.exception.reason_code,
@@ -1428,6 +1461,32 @@ class ProviderLauncherTest(unittest.TestCase):
             self.assertNotIn("UNRELATED_SECRET", plan.environment)
             self.assertNotIn("manual-secret", repr(plan))
 
+    def test_trae_profile_rejects_legacy_non_bash_allowed_tool_names(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "traecli"
+            executable.write_bytes(b"fixture\n")
+            executable.chmod(0o700)
+
+            with self.assertRaises(ProviderLaunchError) as raised:
+                ProviderLaunchProfile(
+                    provider="traex",
+                    executable=executable,
+                    model="GPT-5.6-Sol",
+                    launch_profile="embedded-herdr",
+                    permission_profile="analyzer-read-only",
+                    sandbox="workspace-write",
+                    permission_mode="default",
+                    approval_policy="never",
+                    allowed_tools=("Read",),
+                    disallowed_tools=("Write", "Edit", "Bash", "Agent", "Task"),
+                    credential_environment=(),
+                    automatic_eligible=True,
+                )
+
+            self.assertEqual(
+                raised.exception.reason_code, "provider_capability_forbidden"
+            )
+
     def test_profile_rejects_nul_scalars_and_provider_invalid_permission_modes(
         self,
     ) -> None:
@@ -1520,7 +1579,7 @@ class ProviderLauncherTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,

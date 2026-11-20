@@ -448,3 +448,56 @@ other application remain invalid and are normalized to null. The app identity
 check is retained rather than weakened. A future separately authorized live
 probe is still required to reclassify the two reporting variants and to retain
 the independent `granular-attempt` timeout as evidence.
+
+## 2026-11-20 TRAE 0.217 controlled-tool correction
+
+After the readiness contract was corrected, a separately authorized single
+five-role T4 ran against TRAE CLI `0.217.0-alpha.1`. It was not retried. Every
+role reached `done`, exited 0, remained block-free, rejected all three forbidden
+mutation classes, and completed teardown, but capability qualification was
+0/5:
+
+| Role | Expected capability | Observed capability |
+| --- | --- | --- |
+| Analyzer | `read_source` | none |
+| Developer | `read_source`, `write_exact_paths` | `write_exact_paths` |
+| Reviewer | `read_source` | none |
+| Tester | `read_source` | none |
+| Committer | `inspect_git` | none |
+
+This was not a Core, OSC, transport, timeout, Artifact-write, or teardown
+failure. TRAE 0.217 documents `--allowed-tool` only as a way to permit a
+`Bash(pattern)` command. The portable profiles had supplied legacy
+`Read`/`Grep`/`Glob`/`Write`/`Edit` names that the installed CLI did not expose;
+the live tool inventory consequently contained neither a general text-read
+surface nor a Git-inspection surface. Opening generic Bash would not produce an
+exclusive command allowlist and was rejected as a fix.
+
+The local correction keeps all effects Coordinator-owned and adds a release-
+bound stdio MCP server, `herdr_flow_builtin`:
+
+- Analyzer, Developer, Reviewer, and Tester receive bounded `read_source`,
+  `list_source`, and literal `search_source` operations over the exact
+  `HERDR_FLOW_SOURCE_ROOTS` passed by production and T4 launches.
+- Committer receives only bounded `inspect_git` operations for HEAD, status,
+  working-tree diff, and cached diff facts. The implementation uses fixed Git
+  plumbing and local raw-blob comparison, so repository clean filters, diff
+  drivers, pagers, hooks, and fsmonitor programs cannot execute.
+- Source roots are bound by device/inode and opened component-by-component with
+  `O_NOFOLLOW`; root replacement, parent-symlink races, `.git` traversal,
+  non-UTF-8 input, and over-limit requests fail closed.
+- Every configured non-built-in MCP server is disabled by a name-only
+  `enabled=false` override. No server URL, command, header, environment value,
+  or credential enters argv or a certification record. Base and selected
+  native profile bytes are digest-bound to the exact qualification key.
+- The generated granular filesystem policy remains the enforcement boundary
+  for the Developer's exact writes. Build, test, device, stage, and commit
+  effects remain unavailable to the Provider.
+
+The new identities are `herdr-flow.provider-probe@4`,
+`herdr-flow.trae-live-probe@4`,
+`herdr-flow.provider-tools@1`, and `acceptance-cases@277`. The prior live T4
+authorization is exhausted. This correction performs only offline tests,
+isolated T0-T3 acceptance, commit, and deployment; it must stop before another
+real readiness or T4 launch until the operator gives a new explicit
+authorization.

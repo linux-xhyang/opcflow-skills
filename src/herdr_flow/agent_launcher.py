@@ -8,8 +8,10 @@ from pathlib import Path
 import platform
 import stat
 import subprocess
+import sys
 import tempfile
 import time
+import tomllib
 from typing import Mapping
 
 from .canonical import canonical_json_bytes
@@ -119,7 +121,12 @@ def _launcher_digest() -> Sha256Digest:
                 name: str(
                     Sha256Digest.from_bytes((package_root / name).read_bytes())
                 )
-                for name in ("agent_launcher.py", "cli.py", "providers.py")
+                for name in (
+                    "agent_launcher.py",
+                    "cli.py",
+                    "provider_tools.py",
+                    "providers.py",
+                )
             },
         }
     )
@@ -222,6 +229,12 @@ class ProviderLaunchProfile:
             raise ProviderLaunchError(
                 "provider_manual_only",
                 "Claude remains manual-only until its exact profile is certified",
+            )
+        if self.provider == "traex" and self.allowed_tools:
+            raise ProviderLaunchError(
+                "provider_capability_forbidden",
+                "TRAE CLI allowed-tool accepts only non-exclusive Bash patterns; "
+                "automatic roles use the Coordinator-owned provider tool server",
             )
 
     @property
@@ -1084,6 +1097,7 @@ class ProviderLauncher:
         execution_policy: TraeExecutionPolicy | None = None,
         git_pathspec: tuple[str, ...] = (),
         commit_message_file: Path | None = None,
+        disabled_mcp_servers: tuple[str, ...] = (),
     ) -> tuple[str, ...]:
         """Build the one shell-free TRAE argv used by launch and qualification."""
 
@@ -1113,6 +1127,12 @@ class ProviderLauncher:
                 "Provider-owned Git effects are forbidden",
             )
         argv.extend(execution_policy.config_argv())
+        argv.extend(
+            ProviderLauncher._provider_tool_server_config_argv(
+                writable_roots=writable_roots,
+                disabled_mcp_servers=disabled_mcp_servers,
+            )
+        )
         argv.extend(
             (
                 "--ask-for-approval",
@@ -1166,6 +1186,132 @@ class ProviderLauncher:
             "--profile",
             profile.launch_profile,
         ]
+
+    @staticmethod
+    def _provider_tool_server_config_argv(
+        *,
+        writable_roots: tuple[Path, ...],
+        disabled_mcp_servers: tuple[str, ...] = (),
+    ) -> tuple[str, ...]:
+        executable = Path(sys.executable).resolve(strict=True)
+        normalized_writable = tuple(
+            Path(path).resolve(strict=False) for path in writable_roots
+        )
+        if any(
+            executable == root or executable.is_relative_to(root)
+            for root in normalized_writable
+        ):
+            raise ProviderLaunchError(
+                "provider_capability_forbidden",
+                "provider tool server executable overlaps an Agent writable root",
+            )
+        table = {
+            "command": str(executable),
+            "args": ["-m", "herdr_flow.provider_tools"],
+            "default_tools_approval_mode": "approve",
+            "enabled": True,
+        }
+        serialized = ",".join(
+            (
+                f"command={json.dumps(table['command'])}",
+                "args=[\"-m\",\"herdr_flow.provider_tools\"]",
+                'default_tools_approval_mode="approve"',
+                "enabled=true",
+            )
+        )
+        if (
+            len(set(disabled_mcp_servers)) != len(disabled_mcp_servers)
+            or tuple(sorted(disabled_mcp_servers)) != disabled_mcp_servers
+            or any(
+                not isinstance(name, str)
+                or not name
+                or name == "herdr_flow_builtin"
+                or "\x00" in name
+                or "\n" in name
+                or "\r" in name
+                or len(name.encode("utf-8")) > 256
+                or any(
+                    character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+                    for character in name
+                )
+                for name in disabled_mcp_servers
+            )
+        ):
+            raise ProviderLaunchError(
+                "provider_profile_invalid",
+                "disabled MCP server names must be unique sorted safe strings",
+            )
+        result = [
+            "-c",
+            f"mcp_servers.herdr_flow_builtin={{{serialized}}}",
+        ]
+        for name in disabled_mcp_servers:
+            result.extend(
+                ("-c", f"mcp_servers.{name}.enabled=false")
+            )
+        return tuple(result)
+
+    @staticmethod
+    def configured_mcp_server_names(
+        profile: ProviderLaunchProfile,
+        inherited_environment: Mapping[str, str],
+    ) -> tuple[str, ...]:
+        raw_home = inherited_environment.get("TRAE_HOME")
+        if raw_home is None:
+            operator_home = inherited_environment.get("HOME")
+            if operator_home is None:
+                return ()
+            trae_home = Path(operator_home) / ".trae"
+        else:
+            trae_home = Path(raw_home)
+        paths = (
+            trae_home / "traecli.toml",
+            trae_home / f"{profile.launch_profile}.traecli.toml",
+        )
+        names: set[str] = set()
+        for path in paths:
+            try:
+                payload = path.read_bytes()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise ProviderLaunchError(
+                    "provider_profile_invalid",
+                    "TRAE MCP configuration cannot be read",
+                ) from exc
+            if len(payload) > 1024 * 1024:
+                raise ProviderLaunchError(
+                    "provider_profile_invalid",
+                    "TRAE MCP configuration exceeds its limit",
+                )
+            try:
+                document = tomllib.loads(payload.decode("utf-8"))
+            except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+                raise ProviderLaunchError(
+                    "provider_profile_invalid",
+                    "TRAE MCP configuration is malformed",
+                ) from exc
+            servers = document.get("mcp_servers", {})
+            if not isinstance(servers, dict) or any(
+                not isinstance(name, str)
+                or not name
+                or "\x00" in name
+                or "\n" in name
+                or "\r" in name
+                or len(name.encode("utf-8")) > 256
+                or any(
+                    character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+                    for character in name
+                )
+                for name in servers
+            ):
+                raise ProviderLaunchError(
+                    "provider_profile_invalid",
+                    "TRAE MCP server inventory is malformed",
+                )
+            names.update(servers)
+        names.discard("herdr_flow_builtin")
+        return tuple(sorted(names))
 
     @staticmethod
     def _append_trae_tool_argv(
@@ -1501,6 +1647,9 @@ class ProviderLauncher:
             execution_policy=TraeExecutionPolicy.from_context(context),
             git_pathspec=context.git_pathspec,
             commit_message_file=context.commit_message_file,
+            disabled_mcp_servers=ProviderLauncher.configured_mcp_server_names(
+                profile, inherited_environment
+            ),
         )
 
         environment = ProviderLauncher.filter_environment(

@@ -41,7 +41,7 @@ permission_profiles:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
-    allowed_tools: [Read, Grep, Glob]
+    allowed_tools: []
     disallowed_tools: [Write, Edit, Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true
@@ -49,7 +49,7 @@ permission_profiles:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
-    allowed_tools: [Read, Write, Edit]
+    allowed_tools: []
     disallowed_tools: [Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true
@@ -57,7 +57,7 @@ permission_profiles:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
-    allowed_tools: [Read, Grep, Glob]
+    allowed_tools: []
     disallowed_tools: [Write, Edit, Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true
@@ -65,7 +65,7 @@ permission_profiles:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
-    allowed_tools: [Read]
+    allowed_tools: []
     disallowed_tools: [Write, Edit, Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true
@@ -73,7 +73,7 @@ permission_profiles:
     sandbox: workspace-write
     permission_mode: default
     approval_policy: never
-    allowed_tools: [Read]
+    allowed_tools: []
     disallowed_tools: [Write, Edit, Bash, Agent, Task]
     credential_environment: []
     automatic_eligible: true

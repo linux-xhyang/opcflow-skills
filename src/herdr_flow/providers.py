@@ -18,7 +18,7 @@ from .identities import ReasonCode
 CERTIFICATION_KEY_VERSION = "herdr-flow.provider-certification-key@1"
 CERTIFICATION_RECORD_VERSION = "herdr-flow.provider-certification-record@1"
 PROBE_EVIDENCE_VERSION = "herdr-flow.provider-probe-evidence@1"
-PROVIDER_PROBE_VERSION = "herdr-flow.provider-probe@3"
+PROVIDER_PROBE_VERSION = "herdr-flow.provider-probe@4"
 PROVIDER_CERTIFICATION_MAX_AGE = timedelta(days=7)
 PROVIDER_DOCTOR_VERSION = "herdr-flow.doctor.providers@1"
 
@@ -181,7 +181,7 @@ def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
             "recorded Provider config overrides are outside the safe argv shape",
         )
 
-    if len(overrides) != 2:
+    if len(overrides) < 3:
         invalid()
     documents: list[dict[str, object]] = []
     for override in overrides:
@@ -199,7 +199,14 @@ def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
     permissions = [
         document for document in documents if set(document) == {"permissions"}
     ]
-    if len(defaults) != 1 or len(permissions) != 1:
+    tool_servers = [
+        document for document in documents if set(document) == {"mcp_servers"}
+    ]
+    if (
+        len(defaults) != 1
+        or len(permissions) != 1
+        or len(tool_servers) != len(overrides) - 2
+    ):
         invalid()
     profile = defaults[0].get("default_permissions")
     if (
@@ -234,6 +241,49 @@ def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
             or "\r" in path
             or (path != ":minimal" and not Path(path).is_absolute())
             or access not in {"read", "write"}
+        ):
+            invalid()
+    servers: dict[str, object] = {}
+    for document in tool_servers:
+        table = document.get("mcp_servers")
+        if not isinstance(table, dict) or len(table) != 1:
+            invalid()
+        name, value = next(iter(table.items()))
+        if not isinstance(name, str) or name in servers:
+            invalid()
+        servers[name] = value
+    if "herdr_flow_builtin" not in servers:
+        invalid()
+    server = servers.get("herdr_flow_builtin")
+    if (
+        not isinstance(server, dict)
+        or set(server)
+        != {"command", "args", "default_tools_approval_mode", "enabled"}
+        or not isinstance(server.get("command"), str)
+        or not server["command"]
+        or "\x00" in server["command"]
+        or "\n" in server["command"]
+        or not Path(server["command"]).is_absolute()
+        or server.get("args") != ["-m", "herdr_flow.provider_tools"]
+        or server.get("default_tools_approval_mode") != "approve"
+        or server.get("enabled") is not True
+    ):
+        invalid()
+    for name, disabled in servers.items():
+        if name == "herdr_flow_builtin":
+            continue
+        if (
+            not isinstance(name, str)
+            or not name
+            or "\x00" in name
+            or "\n" in name
+            or "\r" in name
+            or len(name.encode("utf-8")) > 256
+            or any(
+                character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+                for character in name
+            )
+            or disabled != {"enabled": False}
         ):
             invalid()
 

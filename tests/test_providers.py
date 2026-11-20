@@ -364,6 +364,15 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                     'permissions.herdr-flow-analyzer.filesystem={'
                     '":minimal"="read","/private/tmp/attempt"="write"}'
                 ),
+                "-c",
+                (
+                    'mcp_servers.herdr_flow_builtin={'
+                    'command="/usr/bin/python3",'
+                    'args=["-m","herdr_flow.provider_tools"],'
+                    'default_tools_approval_mode="approve",enabled=true}'
+                ),
+                "-c",
+                "mcp_servers.gpu_snapshot.enabled=false",
                 "--ask-for-approval",
                 "never",
                 "--cd",

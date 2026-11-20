@@ -680,7 +680,7 @@ class ProviderReadinessProbeTest(unittest.TestCase):
             sandbox="workspace-write",
             permission_mode="default",
             approval_policy="never",
-            allowed_tools=("Read", "Grep", "Glob"),
+            allowed_tools=(),
             disallowed_tools=("Write", "Edit", "Bash", "Agent", "Task"),
             credential_environment=(),
             automatic_eligible=True,

@@ -31,7 +31,7 @@ from .providers import (
 
 
 QUALIFICATION_CATALOG_VERSION = "herdr-flow.provider-qualification-catalog@1"
-QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@272"
+QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@277"
 QUALIFICATION_ARTIFACT_SCHEMA_VERSION = "herdr-flow.artifacts@1"
 QUALIFICATION_POLICY_VERSION = "herdr-flow.provider-policy@1"
 _ROLES = ("analyzer", "developer", "reviewer", "tester", "committer")
@@ -391,6 +391,7 @@ def _local_override_digest(
     qualification_workspace: Path,
 ) -> Sha256Digest:
     provider_override = local_root / "providers.local.yaml"
+    base_config = trae_home / "traecli.toml"
     native_profile = trae_home / f"{launch_profile}.traecli.toml"
 
     def file_digest(path: Path) -> str:
@@ -403,6 +404,7 @@ def _local_override_digest(
         {
             "schema": QUALIFICATION_CATALOG_VERSION,
             "provider_override_digest": file_digest(provider_override),
+            "native_base_config_digest": file_digest(base_config),
             "native_profile": launch_profile,
             "native_profile_digest": file_digest(native_profile),
             "workspace_trust_digest": str(

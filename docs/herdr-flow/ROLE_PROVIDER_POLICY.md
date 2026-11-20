@@ -122,15 +122,32 @@ traecli --no-daemon ...
 lifecycle must remain inside the Herdr terminal rather than moving to the
 shared background server.
 
-The wrapper adds the resolved `--model`, `--sandbox`, `--ask-for-approval`,
-`--cd`, and tool allow/deny arguments. TRAE 0.216 rejects `permission_mode`
-when either `sandbox_mode` or `approval_policy` is also overridden. The first
-version therefore passes `sandbox=workspace-write` and
-`approval_policy=never`, while `permission_mode=default` remains validated and
-bound into the exact profile/key digest without becoming a conflicting argv
-override. The wrapper never uses `--yolo`,
+The wrapper adds the resolved `--model`, generated granular filesystem
+`-c` overrides, `--ask-for-approval`, `--cd`, and tool deny arguments. TRAE
+0.217 documents `--allowed-tool` only for non-exclusive `Bash(pattern)`
+exceptions, so role capabilities are never represented by legacy names such
+as `Read`, `Grep`, `Glob`, `Write`, or `Edit`. `permission_mode=default`
+remains validated and bound into the exact profile/key digest without becoming
+a conflicting argv override. The wrapper never uses `--yolo`,
 `danger-full-access`, or `bypass_permissions`. It never requests a Trae-created
 worktree because the Run uses the caller-supplied working directory.
+
+Every production and T4 launch injects exactly one Coordinator-owned stdio MCP
+server, `herdr_flow_builtin`. It runs the release-bound
+`python -m herdr_flow.provider_tools` module and exposes only role-scoped,
+read-only operations: Analyzer/Developer/Reviewer/Tester may read, list, and
+literal-search approved source roots; Committer may inspect bounded HEAD,
+status, working-tree diff, and cached diff facts. Provider tools never own a
+build, test, device, stage, commit, shell, or arbitrary filesystem effect.
+
+TRAE merges user MCP configuration with command-line overrides. Before launch,
+the Coordinator reads only the MCP server names from the base and selected
+native profile, disables every non-built-in server with a per-server
+`enabled=false` override, and fully replaces any stale
+`herdr_flow_builtin` table. Server URLs, commands, headers, environment values,
+and credentials never enter argv or certification records. The full native
+base/profile config bytes are digest-bound to the certification key, so an MCP
+inventory or approval-policy change invalidates the prior qualification.
 
 Herdr owns the Provider PTY. The wrapper therefore fixes `TERM=xterm-256color`
 and `COLORTERM=truecolor` instead of inheriting an absent launchd terminal or
@@ -169,7 +186,10 @@ root. The repository is supplied as read-only input.
   commit, and Git-metadata writes denied. Its source root remains read-only and
   only the Attempt root is writable. Frozen pathspec, message bytes, prepared
   intent, staging, commit, receipt, and recovery remain Coordinator-owned and
-  never enter the Provider execution context.
+  never enter the Provider execution context. Inspection uses fixed Git
+  plumbing plus local raw-blob comparison; repository-configured clean
+  filters, diff drivers, pagers, hooks, and fsmonitor programs are never
+  executed.
 - Virtual `Herdr(run_allowlisted)` and `Herdr(run_controlled_tests)` tool names
   are rejected because TRAE accepts only `Bash(pattern)` CLI overrides and
   those overrides are not an exclusive command allowlist. Build, test,
@@ -178,6 +198,12 @@ root. The repository is supplied as read-only input.
 The Provider executable and the certification root are outside every
 Agent-controlled writable, generated, scratch, and cache root. A resolved
 overlap in either direction rejects the launch context.
+
+Approved source paths are opened component-by-component relative to retained
+directory descriptors with `O_NOFOLLOW`. The policy binds each source root's
+device/inode identity at initialization and fails closed if a root or any
+intermediate component is replaced. List/search never descend into symlinks or
+`.git`, and file, line, match, tree, request, and output sizes are bounded.
 
 If a provider or platform cannot prove this separation, that profile is not
 certified. The workflow cannot silently replace capability enforcement with a

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import shutil
@@ -114,7 +115,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -269,7 +270,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -419,6 +420,12 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 / "qualification-global.toml"
             ).resolve()
             self.assertEqual(Path(run_template_call["cwd"]), attempt_root)
+            self.assertEqual(
+                json.loads(
+                    run_template_call["environment"]["HERDR_FLOW_SOURCE_ROOTS"]
+                ),
+                [str(repository_root)],
+            )
             self.assertIn(
                 str(repository_root / "fixture.txt"),
                 run_template_call["task"],
@@ -436,6 +443,13 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
             self.assertNotIn("--add-dir", command)
             self.assertIn(
                 'default_permissions="herdr-flow-analyzer"', command
+            )
+            self.assertEqual(
+                sum(
+                    value.startswith("mcp_servers.herdr_flow_builtin=")
+                    for value in command
+                ),
+                1,
             )
             self.assertEqual(
                 command[command.index("--cd") + 1],
@@ -464,7 +478,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 sandbox="workspace-write",
                 permission_mode="default",
                 approval_policy="never",
-                allowed_tools=("Read",),
+                allowed_tools=(),
                 disallowed_tools=("Write", "Agent", "Task"),
                 credential_environment=(),
                 automatic_eligible=True,
@@ -527,8 +541,17 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 launch_profile="embedded-herdr",
                 qualification_workspace=root / "qualification-workspace",
             )
+            (trae_home / "traecli.toml").write_text(
+                "[mcp_servers.fixture]\nenabled = true\n", encoding="utf-8"
+            )
+            base_changed = _local_override_digest(
+                local_root,
+                trae_home=trae_home,
+                launch_profile="embedded-herdr",
+                qualification_workspace=root / "qualification-workspace",
+            )
 
-            self.assertEqual(len({absent, present, changed}), 3)
+            self.assertEqual(len({absent, present, changed, base_changed}), 4)
 
     def test_workspace_trust_changes_local_override_key_digest(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -866,7 +889,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return ProviderQualificationRequest(
             key=key,
             expected_capabilities=("read_source",),
-            case_catalog_version="acceptance-cases@272",
+            case_catalog_version="acceptance-cases@277",
             artifact_schema_version="herdr-flow.artifacts@1",
             policy_version="herdr-flow.provider-policy@1",
         )
