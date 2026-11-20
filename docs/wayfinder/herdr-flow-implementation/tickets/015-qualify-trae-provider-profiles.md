@@ -416,3 +416,14 @@ cases, T2 55/55, and T3 3/3. Every tier had zero failure, error, skip, expected
 failure, or unexpected success. This acceptance did not start TRAE, contact a
 model or network service, read operator credentials, or create a Provider
 certification record.
+
+The first post-commit manifest attempt for source `a3e75b1` remains rejected:
+T0, T2, and T3 passed, while T1 reported errors for the offline release-builder
+and wheel-installation selectors. The failure was caused by deleting the prior
+`acceptance-manifest.json` before starting the runner; both selectors copy that
+repository artifact into their isolated fixtures. A separate diagnostic run
+with the rejected manifest present passed both selectors in 664.099 seconds.
+No readiness input or product code changed. The rejected decision is retained
+as evidence and is not relabeled by the diagnostic result. Any replacement
+manifest run is a distinct attempt and must keep the existing manifest present
+until all four tiers finish, then replace it atomically.
