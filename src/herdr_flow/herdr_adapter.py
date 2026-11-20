@@ -237,6 +237,62 @@ class HerdrAdapter:
             "template_not_found", f"Herdr template does not exist: {name}"
         )
 
+    def run_program(
+        self,
+        *,
+        argv: tuple[str, ...],
+        cwd: Path,
+        name: str,
+        parent: str | None,
+        labels: Mapping[str, str],
+        environment: Mapping[str, str] | None = None,
+    ) -> TerminalFacts:
+        """Start a raw program without creating or sending a template task."""
+
+        if (
+            not isinstance(argv, tuple)
+            or not argv
+            or not all(
+                isinstance(value, str)
+                and value
+                and "\x00" not in value
+                and "\n" not in value
+                for value in argv
+            )
+        ):
+            raise HerdrAdapterError(
+                "protocol_invalid", "program argv must contain safe non-empty strings"
+            )
+        _validate_identifier(name, "terminal name")
+        _validate_labels(labels)
+        _validate_environment(environment)
+        if parent is not None:
+            _validate_terminal_ref(parent)
+        if not cwd.is_absolute():
+            raise HerdrAdapterError(
+                "invalid_identifier", "terminal working directory must be absolute"
+            )
+        self._require_method("terminal.run")
+        params: dict[str, Any] = {
+            "argv": list(argv),
+            "cwd": str(cwd),
+            "labels": dict(labels),
+            "name": name,
+            "wait": False,
+        }
+        if parent is not None:
+            params["parent"] = parent
+        if environment is not None:
+            params["env"] = dict(environment)
+        try:
+            return _parse_terminal(self._connection.call("terminal.run", params))
+        except HerdrRpcError as error:
+            if error.kind in {"unavailable", "spawn_failed", "machine_unknown"}:
+                raise HerdrAdapterError(
+                    "launch_unavailable", error.message, facts=error.data
+                ) from error
+            raise
+
     def run_template(
         self,
         *,
@@ -251,20 +307,7 @@ class HerdrAdapter:
         _validate_identifier(template, "template")
         _validate_identifier(name, "terminal name")
         _validate_labels(labels)
-        if environment is not None and (
-            not isinstance(environment, Mapping)
-            or not all(
-                isinstance(key, str)
-                and key
-                and "\x00" not in key
-                and isinstance(value, str)
-                and "\x00" not in value
-                for key, value in environment.items()
-            )
-        ):
-            raise HerdrAdapterError(
-                "invalid_identifier", "terminal environment must use safe strings"
-            )
+        _validate_environment(environment)
         if not isinstance(task, str):
             raise HerdrAdapterError(
                 "protocol_invalid", "template task must be a string"
@@ -660,6 +703,24 @@ def _validate_timeout(value: float) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
         raise HerdrAdapterError(
             "protocol_invalid", "terminal timeout must be non-negative"
+        )
+
+
+def _validate_environment(environment: Mapping[str, str] | None) -> None:
+    if environment is not None and (
+        not isinstance(environment, Mapping)
+        or not all(
+            isinstance(key, str)
+            and key
+            and "\x00" not in key
+            and "\n" not in key
+            and isinstance(value, str)
+            and "\x00" not in value
+            for key, value in environment.items()
+        )
+    ):
+        raise HerdrAdapterError(
+            "invalid_identifier", "terminal environment must use safe strings"
         )
 
 

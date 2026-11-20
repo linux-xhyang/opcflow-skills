@@ -49,6 +49,19 @@ from .provider_qualification_catalog import (
 )
 
 
+_PUBLIC_READINESS_ERROR_CODES = frozenset(
+    {
+        "launch_context_invalid",
+        "provider_capability_forbidden",
+        "provider_manual_only",
+        "provider_readiness_profile_not_found",
+        "provider_unavailable",
+        "provider_workspace_untrusted",
+        "readiness_probe_unavailable",
+    }
+)
+
+
 def _sha256_digest_argument(value: str) -> str:
     try:
         return str(Sha256Digest.parse(value))
@@ -56,6 +69,27 @@ def _sha256_digest_argument(value: str) -> str:
         raise argparse.ArgumentTypeError(
             f"invalid SHA-256 digest: {error}"
         ) from error
+
+
+def _public_reason_code(error: Exception, fallback: str) -> str:
+    value = getattr(error, "reason_code", fallback)
+    if isinstance(value, str) and value in _PUBLIC_READINESS_ERROR_CODES:
+        return value
+    return fallback
+
+
+def _public_profile_filter(value: str | None) -> bool:
+    return value is None or (
+        1 <= len(value) <= 64
+        and value[0].isalnum()
+        and value[0].islower()
+        and all(
+            character.islower()
+            or character.isdigit()
+            or character in {"-", "_", "."}
+            for character in value
+        )
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -76,7 +110,13 @@ def _parser() -> argparse.ArgumentParser:
     providers.add_argument("--launch-context-digest", help=argparse.SUPPRESS)
     providers.add_argument("--provider")
     providers.add_argument("--profile")
-    providers.add_argument("--qualify", action="store_true")
+    provider_live_mode = providers.add_mutually_exclusive_group()
+    provider_live_mode.add_argument("--qualify", action="store_true")
+    provider_live_mode.add_argument(
+        "--readiness",
+        action="store_true",
+        help="launch a prompt-free real TRAE TUI compatibility matrix",
+    )
     providers.add_argument("--portable-root", type=Path, help=argparse.SUPPRESS)
     providers.add_argument("--local-root", type=Path, help=argparse.SUPPRESS)
     providers.add_argument("--template-root", type=Path, help=argparse.SUPPRESS)
@@ -798,13 +838,78 @@ def _main(argv: Sequence[str] | None = None) -> int:
             or (value and "\x00" not in value and "\n" not in value and "\r" not in value)
             for value in filters
         )
-        if not safe_filters:
+        public_readiness_filters = all(
+            _public_profile_filter(value) for value in filters
+        )
+        if not safe_filters or (
+            arguments.readiness and not public_readiness_filters
+        ):
             payload = {
                 "schema": "herdr-flow.doctor.providers@1",
                 "status": "not_ready",
                 "reason_code": "provider_filter_invalid",
             }
             exit_code = ExitCode.READINESS
+        elif arguments.readiness:
+            if (
+                arguments.launch_context is not None
+                or arguments.launch_context_digest is not None
+            ):
+                parser.error(
+                    "doctor providers --readiness cannot use launch-context flags"
+                )
+            try:
+                from .provider_qualification_catalog import (
+                    probe_configured_trae_readiness,
+                    readiness_doctor_payload,
+                )
+
+                release_root = _qualification_release_root()
+                portable_root = (
+                    arguments.portable_root
+                    or release_root / "config" / "herdr-flow"
+                )
+                local_root = arguments.local_root or _user_root(
+                    "XDG_CONFIG_HOME", ".config"
+                ) / "herdr-flow"
+                certification_root = (
+                    arguments.certification_root
+                    or _user_root("XDG_STATE_HOME", ".local/state")
+                    / "herdr-flow"
+                    / "certifications"
+                )
+                hc_value = arguments.hc or shutil.which("hc")
+                if hc_value is None:
+                    raise FileNotFoundError("Herdr Core executable is unavailable")
+                result = probe_configured_trae_readiness(
+                    portable_root=portable_root,
+                    local_root=local_root,
+                    certification_root=certification_root,
+                    hc_executable=Path(hc_value),
+                    trae_home=(
+                        arguments.trae_home
+                        or Path(os.environ.get("TRAE_HOME", Path.home() / ".trae"))
+                    ),
+                    provider_filter=arguments.provider,
+                    permission_profile_filter=arguments.profile,
+                )
+                payload = readiness_doctor_payload(result)
+                exit_code = (
+                    ExitCode.SUCCESS
+                    if payload["status"] == "ready"
+                    else ExitCode.READINESS
+                )
+            except Exception as exc:
+                payload = {
+                    "schema": "herdr-flow.trae-readiness-probe@1",
+                    "status": "not_ready",
+                    "reason_code": _public_reason_code(
+                        exc, "readiness_probe_unavailable"
+                    ),
+                    "diagnosis": "readiness_probe_incomplete",
+                    "cases": [],
+                }
+                exit_code = ExitCode.READINESS
         elif arguments.qualify:
             if (
                 arguments.launch_context is not None
@@ -895,9 +1000,17 @@ def _main(argv: Sequence[str] | None = None) -> int:
                     ),
                 }
                 exit_code = ExitCode.READINESS
-        if safe_filters and arguments.provider is not None:
+        if (
+            safe_filters
+            and (not arguments.readiness or public_readiness_filters)
+            and arguments.provider is not None
+        ):
             payload.setdefault("provider", arguments.provider)
-        if safe_filters and arguments.profile is not None:
+        if (
+            safe_filters
+            and (not arguments.readiness or public_readiness_filters)
+            and arguments.profile is not None
+        ):
             payload.setdefault("permission_profile", arguments.profile)
         if arguments.json:
             print(json.dumps(payload, sort_keys=True, separators=(",", ":")))

@@ -186,6 +186,59 @@ prompt saying "do not modify files".
 Exact pre-existing-change ownership and writable path rules are defined by the
 [workspace-safety contract](WORKSPACE_SAFETY.md).
 
+## Prompt-free TRAE readiness probe
+
+`herdr-flow doctor providers --readiness` is a launch-compatibility diagnostic,
+not Provider certification. It exists to determine whether an exact TRAE TUI
+reports Herdr readiness before Core attempts template first-message delivery.
+It is mutually exclusive with `--qualify`, creates no certification record,
+does not satisfy T4, and never enables an automatic Workflow role.
+
+The diagnostic is fixed to the configured least-privilege Analyzer profile and
+one three-case matrix:
+
+1. `granular-attempt`: the current granular permission profile with the
+   Attempt directory as cwd;
+2. `granular-repository`: only cwd changes to the synthetic repository;
+3. `readonly-attempt`: only the permission mechanism changes to TRAE's
+   `--sandbox read-only` with the Attempt cwd retained.
+
+Each case starts the exact Provider argv through raw Core `terminal.run`. It
+does not select a Herdr template, supply a task or Prompt, call `terminal.send`,
+read terminal text, inspect a transcript, request a capability Artifact, or
+exercise source, command, device, or Git capabilities. The observer reads only
+typed terminal readiness/status facts. It interrupts the exact terminal and
+kills it if still live before advancing to the next case.
+
+The public result is `herdr-flow.trae-readiness-probe@1`. It retains fixed case
+names, cwd/permission-shape enums, allowlisted status facts, exit/teardown
+facts, exact Core/Provider/profile digests, and SHA-256 command digests. Raw
+argv, paths, environment values, Prompt/task text, transcripts, credentials,
+and arbitrary status/version strings are not retained. Unknown public facts
+are normalized to fixed `unknown`, `invalid`, or
+`readiness_fact_invalid` values.
+
+The only diagnoses are:
+
+- `current_shape_ready`;
+- `attempt_cwd_incompatible`;
+- `granular_permissions_incompatible`;
+- `multiple_launch_deltas`;
+- `herdr_readiness_unavailable`;
+- `readiness_probe_incomplete`.
+
+Any missing case, unfinished terminal, or incomplete isolated-Core/workspace
+teardown yields `readiness_probe_incomplete`. A green current shape proves only
+that Core can observe readiness for that raw TUI launch. A separately and
+explicitly authorized T4 must still prove first-message delivery, status/turn
+progression, capability enforcement, Artifact production, termination, and
+teardown for every exact enabled role tuple.
+
+Because this command launches the real TRAE binary against operator-owned
+authentication and local configuration, it requires the same explicit live
+authorization discipline as T4. It is never run by T0-T3, deployment, doctor
+without `--readiness`, or an automatic retry.
+
 ## Provider certification
 
 The tier, evidence, fingerprint, freshness, and deployment-acceptance rules are

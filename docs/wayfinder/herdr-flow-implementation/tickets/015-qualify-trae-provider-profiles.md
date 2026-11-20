@@ -354,3 +354,65 @@ typed non-secret Core delivery reason, and exits before sending a capability
 prompt. Only after that probe is green may a separately authorized five-profile
 T4 create newer exact-key records. The five failed records above remain
 immutable and must continue to make selection fail closed.
+
+## 2026-11-20 prompt-free readiness implementation
+
+The pre-T4 compatibility probe is now implemented locally without executing a
+real TRAE TUI. `herdr-flow doctor providers --readiness` is mutually exclusive
+with `--qualify` and is fixed to the configured `traex` Analyzer
+`analyzer-read-only` profile. It runs exactly three raw Core launches:
+
+| Case | cwd | Permission shape | Variable changed from current failure |
+| --- | --- | --- | --- |
+| `granular-attempt` | Attempt | generated granular profile | none |
+| `granular-repository` | synthetic repository | generated granular profile | cwd only |
+| `readonly-attempt` | Attempt | `--sandbox read-only` | permission mechanism only |
+
+The new `HerdrAdapter.run_program` seam invokes raw `terminal.run` without a
+template or first message. The readiness observer never calls
+`terminal.send`, never reads terminal text or a transcript, and never asks for
+a capability Artifact. It observes only typed readiness/status facts, then
+interrupts and, when necessary, kills each exact terminal. The complete probe
+removes the isolated Core, socket/holder, synthetic repository, and Attempt
+state before returning.
+
+Public output uses `herdr-flow.trae-readiness-probe@1`. It contains fixed enums,
+booleans, exit/teardown facts, exact identity digests, and command digests. Raw
+argv, absolute paths, environment values, Prompt/task text, transcripts, and
+credentials are excluded. Adversarial path markers injected into status,
+interrupt, and Provider-version fields are normalized to fixed public values
+and do not survive JSON serialization.
+
+The versioned acceptance catalog is now `acceptance-cases@271`: three new T0
+contracts cover the fixed matrix, diagnosis truth table, and redaction; three
+new T1 contracts cover observation, full lifecycle teardown, and CLI output;
+one new T2 contract covers raw Core launch without implicit first-message
+delivery. Focused catalog, adapter, readiness, and redaction tests pass. No
+Provider, network, credential, or operator default Core execution occurred in
+this implementation work.
+
+Ticket 015 remains blocked. The prior one-run T4 authorization is exhausted,
+and this implementation does not authorize a live diagnostic. A future live
+`doctor providers --readiness --provider traex --profile analyzer-read-only
+--json` invocation requires a new explicit authorization and must not be
+retried automatically. Even `current_shape_ready` would only permit a
+separately authorized five-profile T4; it would not create certification by
+itself.
+
+The scoped Standards/Spec review then found and closed four fail-closed gaps:
+readiness now requires an exact typed TRAE app/status fact rather than any OSC
+report; a missing matrix can never serialize `status=ready`; transport failure
+and partial-spawn addresses are reconnected/cleaned before the next case; and
+public reason/version/filter values use fixed allowlists rather than merely
+safe-looking strings. Readiness identity now also includes the exact Core
+binary digest. Common TRAE argv construction is shared between production and
+readiness paths so common Provider flags cannot drift silently. The reviewed
+Provider/readiness/CLI regression contains 94 passing tests.
+
+The final independent Spec and Standards reviews both passed with every prior
+finding closed. One uninterrupted formal offline acceptance run against the
+final readiness inputs accepted T0 70/70, T1 142/142 selectors across 143
+cases, T2 55/55, and T3 3/3. Every tier had zero failure, error, skip, expected
+failure, or unexpected success. This acceptance did not start TRAE, contact a
+model or network service, read operator credentials, or create a Provider
+certification record.

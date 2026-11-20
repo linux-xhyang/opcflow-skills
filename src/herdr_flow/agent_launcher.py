@@ -1092,15 +1092,7 @@ class ProviderLauncher:
                 "provider_manual_only",
                 "the configured provider is not eligible for automatic launch",
             )
-        executable = profile.executable.resolve(strict=False)
-        argv = [
-            str(executable),
-            "--no-daemon",
-            "--model",
-            profile.model,
-            "--profile",
-            profile.launch_profile,
-        ]
+        argv = ProviderLauncher._trae_base_argv(profile)
         if execution_policy is None:
             raise ProviderLaunchError(
                 "provider_exact_path_enforcement_unavailable",
@@ -1129,11 +1121,60 @@ class ProviderLauncher:
                 str(working_directory),
             )
         )
+        ProviderLauncher._append_trae_tool_argv(argv, profile)
+        return tuple(argv)
+
+    @staticmethod
+    def build_trae_readiness_argv(
+        profile: ProviderLaunchProfile,
+        *,
+        working_directory: Path,
+    ) -> tuple[str, ...]:
+        """Build the prompt-free, read-only compatibility-probe argv."""
+
+        if profile.provider != "traex" or not profile.automatic_eligible:
+            raise ProviderLaunchError(
+                "provider_manual_only",
+                "readiness probing requires an automatic TRAE profile",
+            )
+        working = Path(working_directory).resolve(strict=True)
+        if not working.is_dir():
+            raise ProviderLaunchError(
+                "launch_context_invalid", "readiness working directory is unavailable"
+            )
+        argv = ProviderLauncher._trae_base_argv(profile)
+        argv.extend(
+            (
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "never",
+                "--cd",
+                str(working),
+            )
+        )
+        ProviderLauncher._append_trae_tool_argv(argv, profile)
+        return tuple(argv)
+
+    @staticmethod
+    def _trae_base_argv(profile: ProviderLaunchProfile) -> list[str]:
+        return [
+            str(profile.executable.resolve(strict=False)),
+            "--no-daemon",
+            "--model",
+            profile.model,
+            "--profile",
+            profile.launch_profile,
+        ]
+
+    @staticmethod
+    def _append_trae_tool_argv(
+        argv: list[str], profile: ProviderLaunchProfile
+    ) -> None:
         for tool in profile.allowed_tools:
             argv.extend(("--allowed-tool", tool))
         for tool in profile.disallowed_tools:
             argv.extend(("--disallowed-tool", tool))
-        return tuple(argv)
 
     @staticmethod
     def build_manual_plan(

@@ -78,6 +78,44 @@ def _terminal(*, sent: bool = True, started: bool | None = True) -> dict[str, ob
 
 
 class HerdrAdapterLaunchTest(unittest.TestCase):
+    def test_raw_program_launch_never_creates_a_first_message(self) -> None:
+        result = _terminal()
+        result["template"] = None
+        result["argv"] = ["/provider/traecli", "--no-daemon"]
+        result.pop("first_message")
+        fake = StrictFakeCore(
+            [
+                _hello(),
+                ScriptedCall(
+                    method="terminal.run",
+                    params={
+                        "argv": ["/provider/traecli", "--no-daemon"],
+                        "cwd": "/workspace",
+                        "env": {"TERM": "xterm-256color"},
+                        "labels": {"probe": "readiness"},
+                        "name": "hf-ready-current",
+                        "wait": False,
+                    },
+                    result=result,
+                ),
+            ]
+        )
+
+        with fake.connect() as connection:
+            terminal = HerdrAdapter.open(connection).run_program(
+                argv=("/provider/traecli", "--no-daemon"),
+                cwd=Path("/workspace"),
+                name="hf-ready-current",
+                parent=None,
+                labels={"probe": "readiness"},
+                environment={"TERM": "xterm-256color"},
+            )
+
+        self.assertEqual(terminal.address, "t7")
+        self.assertTrue(terminal.reported)
+        self.assertEqual(fake.received_request_ids, (1, 2))
+        fake.assert_consumed()
+
     def test_preflight_and_template_launch_return_exact_terminal_and_delivery_facts(
         self,
     ) -> None:

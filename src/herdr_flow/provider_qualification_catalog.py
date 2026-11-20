@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tomllib
@@ -12,6 +13,11 @@ from .configuration import load_configuration, resolve_role_profile
 from .digests import Sha256Digest, canonical_sha256
 from .herdr_connection import PROTOCOL_GENERATION
 from .provider_live_qualification import TraeLiveProbeAdapter, TraeLiveProbeSpec
+from .provider_readiness import (
+    ReadinessProbeReport,
+    TraeReadinessProbe,
+    TraeReadinessProbeSpec,
+)
 from .provider_qualification import (
     ProviderQualificationRequest,
     ProviderQualificationResult,
@@ -25,7 +31,7 @@ from .providers import (
 
 
 QUALIFICATION_CATALOG_VERSION = "herdr-flow.provider-qualification-catalog@1"
-QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@264"
+QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@271"
 QUALIFICATION_ARTIFACT_SCHEMA_VERSION = "herdr-flow.artifacts@1"
 QUALIFICATION_POLICY_VERSION = "herdr-flow.provider-policy@1"
 _ROLES = ("analyzer", "developer", "reviewer", "tester", "committer")
@@ -42,6 +48,150 @@ class ConfiguredQualificationResult:
     role: str
     permission_profile: str
     result: ProviderQualificationResult
+
+
+@dataclass(frozen=True, slots=True)
+class ConfiguredReadinessResult:
+    role: str
+    provider: str
+    permission_profile: str
+    core_version: str
+    core_schema_digest: str
+    core_binary_digest: str
+    provider_cli_version: str
+    provider_binary_digest: str
+    launch_profile_digest: str
+    permission_profile_digest: str
+    report: ReadinessProbeReport
+
+
+def probe_configured_trae_readiness(
+    *,
+    portable_root: Path,
+    local_root: Path,
+    certification_root: Path,
+    hc_executable: Path,
+    trae_home: Path,
+    provider_filter: str | None = None,
+    permission_profile_filter: str | None = None,
+) -> ConfiguredReadinessResult:
+    """Run the prompt-free Analyzer launch compatibility matrix."""
+
+    catalog = load_configuration(
+        portable_root=portable_root,
+        local_root=local_root,
+    )
+    resolved = resolve_role_profile(catalog, role="analyzer")
+    if provider_filter is not None and provider_filter != resolved.provider:
+        raise ProviderQualificationCatalogError(
+            "provider_readiness_profile_not_found",
+            "the readiness probe is bound to the configured Analyzer Provider",
+        )
+    if (
+        permission_profile_filter is not None
+        and permission_profile_filter != resolved.permission_profile
+    ):
+        raise ProviderQualificationCatalogError(
+            "provider_readiness_profile_not_found",
+            "the readiness probe is bound to the configured Analyzer profile",
+        )
+    core_path = hc_executable.resolve(strict=True)
+    executable = _resolve_executable(resolved.executable)
+    workspace = (
+        certification_root.resolve(strict=False).parent / "qualification-workspace"
+    )
+    if _workspace_trust_level(
+        trae_home=trae_home,
+        qualification_workspace=workspace,
+    ) != "trusted":
+        raise ProviderQualificationCatalogError(
+            "provider_workspace_untrusted",
+            "the exact Provider qualification workspace is not trusted",
+        )
+    profile = ProviderLaunchProfile(
+        provider=resolved.provider,
+        executable=executable,
+        model=resolved.model,
+        launch_profile=resolved.launch_profile,
+        permission_profile=resolved.permission_profile,
+        sandbox=resolved.sandbox,
+        permission_mode=resolved.permission_mode,
+        approval_policy=resolved.approval_policy,
+        allowed_tools=resolved.allowed_tools,
+        disallowed_tools=resolved.disallowed_tools,
+        credential_environment=resolved.credential_environment,
+        automatic_eligible=resolved.automatic_eligible,
+    )
+    core_version = _command_version(core_path)
+    core_schema_digest = str(Sha256Digest.from_bytes(_run_command(core_path, "schema")))
+    core_binary_digest = str(Sha256Digest.from_bytes(core_path.read_bytes()))
+    provider_cli_version = _command_version(executable)
+    provider_binary_digest = str(Sha256Digest.from_bytes(executable.read_bytes()))
+    report = TraeReadinessProbe(
+        TraeReadinessProbeSpec(
+            hc_executable=core_path,
+            profile=profile,
+            trae_home=trae_home,
+            workspace_root=workspace,
+        )
+    ).run()
+    return ConfiguredReadinessResult(
+        role="analyzer",
+        provider=profile.provider,
+        permission_profile=profile.permission_profile,
+        core_version=core_version,
+        core_schema_digest=core_schema_digest,
+        core_binary_digest=core_binary_digest,
+        provider_cli_version=provider_cli_version,
+        provider_binary_digest=provider_binary_digest,
+        launch_profile_digest=str(profile.launch_digest),
+        permission_profile_digest=str(profile.permission_digest),
+        report=report,
+    )
+
+
+def readiness_doctor_payload(result: ConfiguredReadinessResult) -> dict[str, object]:
+    payload: dict[str, object] = dict(result.report.to_record())
+    payload.update(
+        {
+            "role": result.role,
+            "provider": result.provider,
+            "permission_profile": result.permission_profile,
+            "identity": {
+                "core_version": _public_version(result.core_version),
+                "core_schema_digest": _public_digest(result.core_schema_digest),
+                "core_binary_digest": _public_digest(result.core_binary_digest),
+                "provider_cli_version": _public_version(
+                    result.provider_cli_version
+                ),
+                "provider_binary_digest": _public_digest(
+                    result.provider_binary_digest
+                ),
+                "launch_profile_digest": _public_digest(
+                    result.launch_profile_digest
+                ),
+                "permission_profile_digest": _public_digest(
+                    result.permission_profile_digest
+                ),
+            },
+        }
+    )
+    return payload
+
+
+def _public_version(value: str) -> str:
+    return (
+        value
+        if re.fullmatch(
+            r"v?[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?",
+            value,
+        )
+        else "unknown"
+    )
+
+
+def _public_digest(value: str) -> str:
+    return value if re.fullmatch(r"sha256:[0-9a-f]{64}", value) else "invalid"
 
 
 def qualify_configured_trae_profiles(

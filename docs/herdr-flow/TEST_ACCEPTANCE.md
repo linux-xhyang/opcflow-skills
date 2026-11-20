@@ -128,6 +128,35 @@ Captured traces are sanitized and schema checked before they can seed T2.
 Schema or trace drift fails T3 and requires an explicit adapter compatibility
 review; tests do not silently regenerate or bless fixtures.
 
+## Readiness compatibility diagnostics
+
+The prompt-free TRAE readiness matrix is a pre-T4 compatibility diagnostic. It
+is not a new acceptance tier, does not enter a T0-T3 manifest as a real
+Provider execution, and cannot create or satisfy a Provider certification
+record.
+
+Its deterministic contract is merge-blocking at lower tiers:
+
+- T0 fixes the three-case, one-variable matrix, diagnosis truth table, and
+  public-record allowlist/redaction;
+- T1 proves the doctor JSON/exit contract, no-send/no-transcript observation,
+  exact terminal interruption/kill, and complete synthetic workspace cleanup;
+- T2 proves raw Core `terminal.run` can launch an argv without a template or
+  first-message field and without an implicit send or replay.
+
+A live invocation then answers only whether the exact TRAE TUI exposes Herdr
+readiness under the current launch shape or one of the two fixed deltas. It
+sends no Prompt/task, reads no transcript, and exercises no Provider
+capability. Every invocation requires explicit authorization, runs exactly
+once, and fully tears down all three terminals, the isolated Core, and the
+synthetic repository/Attempt state. Failure or ambiguity is diagnostic exit
+class 10 and is never retried automatically.
+
+`current_shape_ready` permits a separately authorized T4 attempt; it does not
+predict or bless first-message delivery, semantic output, allowed/forbidden
+effects, Artifact production, or any role other than the exact compatibility
+shape observed. All other diagnoses leave Provider certification blocked.
+
 ## T4: exact Provider certification
 
 Every distinct Provider launch/capability profile used by an enabled role is
@@ -282,7 +311,7 @@ Required case families are:
 | `RECOVERY-*` | Crash before/after each durable intent/receipt, uncertain effects, live reattach, duplicate/late events, CAS conflict, cancellation and teardown | T1/T2 |
 | `COMMIT-*` | Exact adoption, reconstruction, ambiguous HEAD/index/tree, mismatch, and duplicate prevention | T1/T2 |
 | `CORE-*` | Real framing, PTY, OSC, event, document, interrupt, loss, and teardown behavior | T3 |
-| `PROVIDER-*` | Exact launch/capability profile certification and invalidation | T4 |
+| `PROVIDER-*` | Deterministic readiness/record seams at T0-T2; exact launch/capability profile certification and invalidation at T4 | T0/T1/T2/T4 |
 | `PROJECT-*` | Structural bindings, build allowlist, generated roots, and dirty-output safety | T5 |
 | `DEVICE-*` | TaskManager lease/writeback, evidence, mutation policy, restore, and release | T5 |
 | `RESEARCH-*` | Scripted decision-ready/no-viable success, clarification, Research Gate escalation, evidence policy, review, and deterministic result manifest | T2 |
