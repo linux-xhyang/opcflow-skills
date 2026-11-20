@@ -47,6 +47,7 @@ from .provider_qualification_catalog import (
     qualify_configured_trae_profiles,
     qualification_doctor_payload,
 )
+from .provider_readiness import READINESS_PROBE_VERSION
 
 
 _PUBLIC_READINESS_ERROR_CODES = frozenset(
@@ -863,7 +864,6 @@ def _main(argv: Sequence[str] | None = None) -> int:
                     probe_configured_trae_readiness,
                     readiness_doctor_payload,
                 )
-
                 release_root = _qualification_release_root()
                 portable_root = (
                     arguments.portable_root
@@ -901,7 +901,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
                 )
             except Exception as exc:
                 payload = {
-                    "schema": "herdr-flow.trae-readiness-probe@1",
+                    "schema": READINESS_PROBE_VERSION,
                     "status": "not_ready",
                     "reason_code": _public_reason_code(
                         exc, "readiness_probe_unavailable"

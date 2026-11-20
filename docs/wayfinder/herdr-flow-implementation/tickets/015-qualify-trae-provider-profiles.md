@@ -376,20 +376,20 @@ interrupts and, when necessary, kills each exact terminal. The complete probe
 removes the isolated Core, socket/holder, synthetic repository, and Attempt
 state before returning.
 
-Public output uses `herdr-flow.trae-readiness-probe@1`. It contains fixed enums,
-booleans, exit/teardown facts, exact identity digests, and command digests. Raw
-argv, absolute paths, environment values, Prompt/task text, transcripts, and
-credentials are excluded. Adversarial path markers injected into status,
-interrupt, and Provider-version fields are normalized to fixed public values
-and do not survive JSON serialization.
+Public output now uses `herdr-flow.trae-readiness-probe@2`. It contains fixed
+enums, booleans, exit/teardown facts, exact identity digests, and command
+digests. Raw argv, absolute paths, environment values, Prompt/task text,
+transcripts, and credentials are excluded. Adversarial path markers injected
+into status, interrupt, and Provider-version fields are normalized to fixed
+public values and do not survive JSON serialization.
 
-The versioned acceptance catalog is now `acceptance-cases@271`: three new T0
-contracts cover the fixed matrix, diagnosis truth table, and redaction; three
-new T1 contracts cover observation, full lifecycle teardown, and CLI output;
-one new T2 contract covers raw Core launch without implicit first-message
-delivery. Focused catalog, adapter, readiness, and redaction tests pass. No
-Provider, network, credential, or operator default Core execution occurred in
-this implementation work.
+The versioned acceptance catalog is now `acceptance-cases@272`: four new T0
+contracts cover the fixed matrix, diagnosis truth table, redaction, and exact
+canonical OSC application identity; three new T1 contracts cover observation,
+full lifecycle teardown, and CLI output; one new T2 contract covers raw Core
+launch without implicit first-message delivery. Focused catalog, adapter,
+readiness, and redaction tests pass. No Provider, network, credential, or
+operator default Core execution occurred in this implementation work.
 
 Ticket 015 remains blocked. The prior one-run T4 authorization is exhausted,
 and this implementation does not authorize a live diagnostic. A future live
@@ -427,3 +427,24 @@ No readiness input or product code changed. The rejected decision is retained
 as evidence and is not relabeled by the diagnostic result. Any replacement
 manifest run is a distinct attempt and must keep the existing manifest present
 until all four tiers finish, then replace it atomically.
+
+## 2026-11-20 canonical TRAE OSC identity correction
+
+The first explicitly authorized prompt-free live readiness probe ran once and
+was not retried. `granular-attempt` timed out without a report, while
+`granular-repository` and `readonly-attempt` both reported `working` but were
+classified `readiness_fact_invalid`; all three terminals were killed and the
+isolated Core/workspace teardown completed.
+
+Read-only inspection then found that TRAE CLI 0.216.0-alpha.6 natively emits
+OSC 7501 with the fixed application field `app=traecli`. The readiness code and
+its fixtures had instead assumed `app=trae`, and public redaction normalized
+the real value to null. This was a local compatibility-contract bug, not proof
+that Core dropped the app field or that TRAE omitted it.
+
+The corrected `herdr-flow.trae-readiness-probe@2` contract requires and exposes
+only the exact canonical `traecli` literal. The obsolete `trae` value and every
+other application remain invalid and are normalized to null. The app identity
+check is retained rather than weakened. A future separately authorized live
+probe is still required to reclassify the two reporting variants and to retain
+the independent `granular-attempt` timeout as evidence.

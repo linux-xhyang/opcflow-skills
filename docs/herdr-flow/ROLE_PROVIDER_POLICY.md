@@ -210,13 +210,20 @@ exercise source, command, device, or Git capabilities. The observer reads only
 typed terminal readiness/status facts. It interrupts the exact terminal and
 kills it if still live before advancing to the next case.
 
-The public result is `herdr-flow.trae-readiness-probe@1`. It retains fixed case
+The public result is `herdr-flow.trae-readiness-probe@2`. It retains fixed case
 names, cwd/permission-shape enums, allowlisted status facts, exit/teardown
 facts, exact Core/Provider/profile digests, and SHA-256 command digests. Raw
 argv, paths, environment values, Prompt/task text, transcripts, credentials,
 and arbitrary status/version strings are not retained. Unknown public facts
 are normalized to fixed `unknown`, `invalid`, or
 `readiness_fact_invalid` values.
+
+The canonical TRAE OSC 7501 application identity is the exact literal
+`traecli`, matching the native emitter in TRAE CLI 0.216.0-alpha.6. A readiness
+case is ready only when Core returns an allowlisted status and `app=traecli`.
+The public record exposes that one literal and normalizes every other app value,
+including the obsolete local assumption `trae`, to null. The identity check is
+not removed or widened to arbitrary applications.
 
 The only diagnoses are:
 

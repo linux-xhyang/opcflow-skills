@@ -20,7 +20,8 @@ from .provider_live_qualification import (
 )
 
 
-READINESS_PROBE_VERSION = "herdr-flow.trae-readiness-probe@1"
+READINESS_PROBE_VERSION = "herdr-flow.trae-readiness-probe@2"
+_TRAE_OSC_APP_ID = "traecli"
 _CASE_NAMES = (
     "granular-attempt",
     "granular-repository",
@@ -106,7 +107,9 @@ class ReadinessCaseResult:
             ),
             "reported": self.reported,
             "status": self.status if self.status in _PUBLIC_STATUSES else None,
-            "app": "trae" if self.app == "trae" else None,
+            "app": (
+                _TRAE_OSC_APP_ID if self.app == _TRAE_OSC_APP_ID else None
+            ),
             "terminal_state": (
                 self.terminal_state
                 if self.terminal_state in _PUBLIC_TERMINAL_STATES
@@ -302,7 +305,7 @@ class TraeReadinessProbe:
             and observed.status in _PUBLIC_STATUSES
             and status_facts is not None
             and status_facts.state == observed.status
-            and status_facts.app == "trae"
+            and status_facts.app == _TRAE_OSC_APP_ID
         )
         if observation_failed:
             reason_code = "readiness_observation_failed"

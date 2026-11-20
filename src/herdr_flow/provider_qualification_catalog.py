@@ -31,7 +31,7 @@ from .providers import (
 
 
 QUALIFICATION_CATALOG_VERSION = "herdr-flow.provider-qualification-catalog@1"
-QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@271"
+QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@272"
 QUALIFICATION_ARTIFACT_SCHEMA_VERSION = "herdr-flow.artifacts@1"
 QUALIFICATION_POLICY_VERSION = "herdr-flow.provider-policy@1"
 _ROLES = ("analyzer", "developer", "reviewer", "tester", "committer")

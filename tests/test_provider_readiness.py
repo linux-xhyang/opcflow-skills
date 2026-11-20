@@ -83,7 +83,7 @@ class ProviderReadinessProbeTest(unittest.TestCase):
 
         payload = json.loads(output.getvalue())
         self.assertEqual(exit_code, 10)
-        self.assertEqual(payload["schema"], READINESS_PROBE_VERSION)
+        self.assertEqual(payload["schema"], "herdr-flow.trae-readiness-probe@2")
         self.assertEqual(payload["diagnosis"], "attempt_cwd_incompatible")
         self.assertEqual(len(payload["cases"]), 3)
         self.assertNotIn("argv", output.getvalue())
@@ -251,7 +251,7 @@ class ProviderReadinessProbeTest(unittest.TestCase):
             self.assertTrue(observed.ready)
             self.assertEqual(observed.reason_code, "ready")
             self.assertTrue(observed.reported)
-            self.assertEqual(observed.app, "trae")
+            self.assertEqual(observed.app, "traecli")
             self.assertTrue(observed.killed)
             self.assertTrue(observed.terminal_stopped)
             self.assertEqual(
@@ -300,7 +300,7 @@ class ProviderReadinessProbeTest(unittest.TestCase):
 
             malformed_status = replace(
                 ready,
-                status_facts=replace(ready.status_facts, app="not-trae"),
+                status_facts=replace(ready.status_facts, app="trae"),
             )
 
             class NonTraeAdapter(FakeAdapter):
@@ -612,6 +612,17 @@ class ProviderReadinessProbeTest(unittest.TestCase):
         self.assertEqual(record["terminal_state"], "unknown")
         self.assertEqual(record["interrupt_outcome"], "unknown")
 
+    def test_public_record_exposes_only_the_canonical_traecli_identity(self) -> None:
+        ready = self.result("granular-attempt", ready=True)
+
+        canonical = replace(ready, app="traecli").to_record()
+        legacy = replace(ready, app="trae").to_record()
+        other = replace(ready, app="codex").to_record()
+
+        self.assertEqual(canonical["app"], "traecli")
+        self.assertIsNone(legacy["app"])
+        self.assertIsNone(other["app"])
+
     @staticmethod
     def terminal(*, reported: bool) -> TerminalFacts:
         status = StatusFacts(
@@ -619,7 +630,7 @@ class ProviderReadinessProbeTest(unittest.TestCase):
             kind=None,
             message=None,
             progress=None,
-            app="trae",
+            app="traecli",
             title=None,
             raw={},
         )
@@ -649,7 +660,7 @@ class ProviderReadinessProbeTest(unittest.TestCase):
             reason_code="ready" if ready else "readiness_timeout",
             reported=ready,
             status="idle" if ready else None,
-            app="trae" if ready else None,
+            app="traecli" if ready else None,
             terminal_state="running",
             exit_code=None,
             interrupt_outcome="sent",

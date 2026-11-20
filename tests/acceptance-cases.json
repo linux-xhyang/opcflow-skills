@@ -1702,7 +1702,7 @@
       "id_source": "scripted terminal address",
       "property_seed": null,
       "expected": {"state": "ready terminal stopped", "gate": "readiness compatibility", "journal_events": 0, "operation_count": 1, "side_effect": "scripted terminal lifecycle only", "reason_code": "ready", "cli_output": "not_applicable", "exit_class": 0},
-      "required_evidence": ["no task argument", "no send", "no transcript read", "exact TRAE app and typed status required", "transport observation failure still reaches kill"],
+      "required_evidence": ["no task argument", "no send", "no transcript read", "exact app=traecli and typed status required", "app=trae rejected", "transport observation failure still reaches kill"],
       "teardown_assertions": ["terminal_stopped true", "no retained Provider output"]
     },
     {
@@ -1754,6 +1754,22 @@
       "teardown_assertions": ["no sensitive value retained"]
     },
     {
+      "id": "PROVIDER-READINESS-APP-ID-001",
+      "tier": "T0",
+      "contract": "ROLE_PROVIDER_POLICY.md#prompt-free-trae-readiness-probe",
+      "invariant": "The public readiness record exposes only TRAE CLI's exact canonical OSC application identity and rejects the obsolete local alias.",
+      "seam": "ReadinessCaseResult.to_record",
+      "test": "tests.test_provider_readiness.ProviderReadinessProbeTest.test_public_record_exposes_only_the_canonical_traecli_identity",
+      "fixture": "ready case results carrying canonical traecli and obsolete trae identities",
+      "scripted_inputs": ["app=traecli", "app=trae"],
+      "clock": "not_applicable",
+      "id_source": "fixed OSC 7501 application identity",
+      "property_seed": null,
+      "expected": {"state": "canonical identity retained and obsolete alias redacted", "gate": "readiness compatibility", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": null, "cli_output": "allowlisted JSON app fact", "exit_class": 0},
+      "required_evidence": ["traecli retained", "trae normalized to null", "arbitrary app not admitted"],
+      "teardown_assertions": ["pure serialization only"]
+    },
+    {
       "id": "PROVIDER-READINESS-CLI-001",
       "tier": "T1",
       "contract": "TEST_ACCEPTANCE.md#readiness-compatibility-diagnostics",
@@ -1765,8 +1781,8 @@
       "clock": "not_applicable",
       "id_source": "Provider, Core, launch, and permission digests",
       "property_seed": null,
-      "expected": {"state": "not_ready", "gate": "readiness compatibility", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": "attempt_cwd_incompatible", "cli_output": "herdr-flow.trae-readiness-probe@1 JSON", "exit_class": 10},
-      "required_evidence": ["three typed cases", "diagnosis retained", "Core and Provider binary digests", "only allowlisted semantic versions retained", "unsafe version/reason/filter values absent", "argv and transcript absent", "readiness entrypoint invoked once"],
+      "expected": {"state": "not_ready", "gate": "readiness compatibility", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": "attempt_cwd_incompatible", "cli_output": "herdr-flow.trae-readiness-probe@2 JSON", "exit_class": 10},
+      "required_evidence": ["three typed cases", "diagnosis retained", "canonical app=traecli only", "Core and Provider binary digests", "only allowlisted semantic versions retained", "unsafe version/reason/filter values absent", "argv and transcript absent", "readiness entrypoint invoked once"],
       "teardown_assertions": ["no certification record created", "no raw Provider output retained"]
     },
     {
