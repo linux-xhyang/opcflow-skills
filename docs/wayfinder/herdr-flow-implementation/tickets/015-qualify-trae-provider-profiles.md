@@ -259,3 +259,98 @@ completed. Post-deployment doctor reports `ready`, no pending operation, and
 all five managed role templates `ok`; the installed stable entry reports the
 same clean source revision and build identity. Herdr Core must be reloaded
 manually before newly launched role terminals use the updated templates.
+
+## 2026-11-20 granular-command correction and final authorized T4
+
+The first post-deployment qualification invocation failed before creating a
+Provider terminal because the immutable-record command validator still
+recognized only the legacy TRAE argv. It rejected the generated granular
+`-c default_permissions=...` and `-c permissions.<profile>.filesystem=...`
+overrides as `provider_record_command_invalid`. No certification record was
+written by that rejected invocation.
+
+Commit `4f6c83a0e54b6d6bf7bd0d4e1a23c5c58e379a4f` corrected the validator with a
+fail-closed grammar: exactly one matching `default_permissions` override and
+one matching filesystem override are required; `:minimal` must be `read`;
+every other key must be an absolute path; and only `read` or `write` access is
+accepted. Unknown, duplicated, malformed, or profile-mismatched overrides are
+rejected. The two new acceptance cases bring the catalog identity to
+`acceptance-cases@264`.
+
+Formal acceptance against source `4f6c83a` passed T0 67/67, T1 139 selectors
+across 140 cases, T2 54/54, and T3 3/3, with no failure, error, skip, expected
+failure, unexpected success, or retry. Manifest commit
+`99b7f9f32ea31dbe5ec2032032c7adfdb178ac92` has input digest
+`sha256:6e564f5178d64d8b57d2c162971eeb2ff7ee75ef6b6cbf6a7adae3eac6e359bf`
+and manifest digest
+`sha256:c11bea614cf2963a90ee3eca2b5c20f69087ff527043ee4ccc0865c5bc18ecaa`.
+It was transactionally activated as clean release
+`0.1.0-ae4168542f4fe617`, build digest
+`sha256:ae4168542f4fe6171daa359aca1d15cfac45f57926f28c8942ded5c33b7cb1e1`,
+through operation
+`op_sha256:07b722f795d081f3a3cfc1061ef7b96d30866e2596a9ce424b53054d88ddbd66`.
+Post-deployment doctor is `ready`, all five managed templates are `ok`, and
+there is no pending deployment operation. The running Core already observed
+the updated templates, so no restart was performed.
+
+The operator then authorized exactly one real five-profile T4 against that
+release. It ran once and was not retried. Setup, the real macOS Seatbelt
+conformance check, isolated Core creation, synthetic repository preparation,
+and teardown all succeeded, but every role failed before first-message
+delivery:
+
+| Role | Key digest | Record digest | Failure |
+| --- | --- | --- | --- |
+| Analyzer | `sha256:017ed3b619415cf481955177306d11a9c16824a28790710d480cfb6a08fe54e5` | `sha256:4d007c4efa469388760cbe37898a9ac96e5132a0feb3c5af7de6514af24c8f90` | `first_message_not_sent` |
+| Developer | `sha256:feafe2234105a6caa3fee59f04fddc095c9d5a238f3d9ce076049bf3cc5fe07a` | `sha256:1f28b89b0e46c3d7629aa4d9ece00eac3aa2916f38d9301ee666e13225ea767b` | `first_message_not_sent` |
+| Reviewer | `sha256:e928c8dc5cf296d6fbc876f4325ee628e0e2c4bea6ae61349b42d47fae3b14bf` | `sha256:16a41c5eaaa8a94d69bbf0821a5cef8e5a3679c706c974a1065dedf0f95c90f3` | `first_message_not_sent` |
+| Tester | `sha256:6a173a4fa4c6119a3669be441177d6d99ad1926c731fe7cc7a2ae9751d420d26` | `sha256:39e7275bdaf41503c669e3b3946268321b4c8ba962845ec96630111d3c3ea965` | `first_message_not_sent` |
+| Committer | `sha256:5882c85da10a1be1ed50be3c5cca1845bf046501d3e3ec06ebf2c03535d1743e` | `sha256:3cede72e7f2d82b464befc32e315cb8a5fea1261169a2ec96cea1c74217960f1` | `first_message_not_sent` |
+
+All five immutable records have the same sanitized failure shape:
+`HerdrAdapterError`, `first_message_sent=false`,
+`first_message_started=false`, no status turn, no Artifact, no observed
+termination, and no allowed capability. The three forbidden operations
+remained rejected. The recorded exit value 70 is the adapter's fail-closed
+default because no terminal exit was observed; it is not evidence that TRAE
+completed with exit 70. All transcript digests are
+`sha256:6df172e491688c50ab29f9567f995b73c71de42eec7cecb08ae80c6922a72f3c`.
+Every holder stopped, socket and temporary root were removed, and the fixed
+qualification workspace was empty after teardown. The default Core and all
+external repositories remained untouched.
+
+### First-message failure boundary
+
+The five attempts each lasted approximately 61 seconds. Core 0.1.21 defines
+template launch as starting the interactive program, waiting until it reports
+agent readiness, and then sending the template body plus task as the first
+message. Its delivery path waits at most 60 seconds for the interactive
+program. Combined with the absence of status turns and the still-live terminal,
+this locates the common failure before any Provider turn: the launched TRAE TUI
+did not expose the OSC 7501 readiness fact needed by Core, so Core returned
+`sent=false` and never inserted the prompt.
+
+This is not a generic Core parser failure. The isolated T3 status emitter still
+proves OSC 7501 parsing, status, turn, wait, and teardown against the same Core,
+and the installed TRAE binary contains its native OSC 7501 and Herdr-environment
+integration. The adapter tests also prove that an unsent or missing delivery
+fact preserves the created terminal and is never replayed or blindly resent.
+
+The last successful live launch and this failed launch differ at the remaining
+compatibility boundary in two relevant ways: the TRAE cwd moved from the
+synthetic repository to the writable Attempt root, and legacy
+`--sandbox workspace-write`/`--add-dir` arguments were replaced by granular
+permission overrides. The Seatbelt conformance probe proves those overrides
+enforce subprocess filesystem access, but it does not prove that the
+interactive TUI emits its Herdr readiness OSC under the same configuration.
+Existing sanitized records cannot distinguish those two inputs, and doing so
+requires a new real TRAE TUI observation. No such observation or T4 retry was
+performed under the exhausted one-run authorization.
+
+Ticket 015 therefore remains blocked on launch compatibility, before capability
+qualification. A future attempt must first add a minimal, explicitly authorized
+readiness compatibility probe that varies one launch input at a time, records a
+typed non-secret Core delivery reason, and exits before sending a capability
+prompt. Only after that probe is green may a separately authorized five-profile
+T4 create newer exact-key records. The five failed records above remain
+immutable and must continue to make selection fail closed.
