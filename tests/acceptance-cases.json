@@ -2522,6 +2522,38 @@
       "teardown_assertions": ["no process launch", "no shell/build/test effect"]
     },
     {
+      "id": "PROVIDER-RECORD-GRANULAR-COMMAND-001",
+      "tier": "T0",
+      "contract": "TEST_ACCEPTANCE.md#t4-exact-provider-certification",
+      "invariant": "A T4 certification record accepts the exact generated TRAE granular permission overrides instead of failing after a completed live probe.",
+      "seam": "ProviderCertificationRecord.create",
+      "test": "tests.test_providers.ProviderCertificationStoreTest.test_record_accepts_generated_granular_permission_overrides",
+      "fixture": "sanitized TRAE argv with matching default_permissions and filesystem overrides",
+      "scripted_inputs": ["generated default permission profile", "generated absolute filesystem policy"],
+      "clock": "2026-11-20T01:00:00Z",
+      "id_source": "certification record digest",
+      "property_seed": null,
+      "expected": {"state": "record accepted", "gate": "T4 record publication", "journal_events": 0, "operation_count": 0, "side_effect": "immutable in-memory record only", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0},
+      "required_evidence": ["exact recorded argv", "matching permission profile", "absolute filesystem keys"],
+      "teardown_assertions": ["temporary fixture removed", "no Provider process launch"]
+    },
+    {
+      "id": "PROVIDER-RECORD-GRANULAR-COMMAND-REJECT-001",
+      "tier": "T0",
+      "contract": "TEST_ACCEPTANCE.md#fixtures-evidence-redaction-and-retries",
+      "invariant": "A T4 certification record rejects unknown, mismatched, or malformed TRAE config overrides rather than treating arbitrary -c values as safe evidence.",
+      "seam": "ProviderCertificationRecord.create",
+      "test": "tests.test_providers.ProviderCertificationStoreTest.test_record_rejects_unrecognized_or_mismatched_granular_overrides",
+      "fixture": "unknown setting, mismatched permission profile, and non-table filesystem override",
+      "scripted_inputs": ["network_access override", "profile mismatch", "malformed filesystem policy"],
+      "clock": "2026-11-20T01:00:00Z",
+      "id_source": "certification record validator",
+      "property_seed": null,
+      "expected": {"state": "rejected", "gate": "T4 record publication", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": "provider_record_command_invalid", "cli_output": "not_applicable", "exit_class": 20},
+      "required_evidence": ["typed fail-closed reason", "no record returned"],
+      "teardown_assertions": ["temporary fixture removed", "no certification file written"]
+    },
+    {
       "id": "ARTIFACT-COMMIT-APPROVAL-001",
       "tier": "T0",
       "contract": "BUG_CONTRACTS.md#commit-artifact",

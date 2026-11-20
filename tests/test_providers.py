@@ -348,6 +348,116 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                 {"forbidden_operations_rejected": True},
             )
 
+    def test_record_accepts_generated_granular_permission_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"scripted provider\n")
+            ended = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc)
+            command = (
+                str(executable),
+                "--no-daemon",
+                "-c",
+                'default_permissions="herdr-flow-analyzer"',
+                "-c",
+                (
+                    'permissions.herdr-flow-analyzer.filesystem={'
+                    '":minimal"="read","/private/tmp/attempt"="write"}'
+                ),
+                "--ask-for-approval",
+                "never",
+                "--cd",
+                "/private/tmp/attempt",
+                "--disallowed-tool",
+                "Bash",
+            )
+
+            record = ProviderCertificationRecord.create(
+                key=self.key(executable),
+                started_at=ended - timedelta(seconds=5),
+                ended_at=ended,
+                outcome="passed",
+                failure_reason=None,
+                evidence=self.passing_evidence(),
+                case_catalog_version="acceptance-cases@264",
+                artifact_schema_version="herdr-flow.artifacts@1",
+                policy_version="herdr-flow.provider-policy@1",
+                commands=(command,),
+                host_facts={"adapter_version": "herdr-flow.trae-live-probe@3"},
+                evidence_digests=("sha256:" + "8" * 64,),
+                setup_facts={"sandbox_conformance": True},
+                lease_facts={"isolated_core_owned": True},
+                external_state_facts={"default_core_touched": False},
+                teardown_facts={"temporary_root_removed": True},
+                verification_facts={"forbidden_operations_rejected": True},
+                failure_evidence=(),
+            )
+
+            self.assertEqual(record.commands, (command,))
+
+    def test_record_rejects_unrecognized_or_mismatched_granular_overrides(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"scripted provider\n")
+            ended = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc)
+            common = {
+                "key": self.key(executable),
+                "started_at": ended - timedelta(seconds=5),
+                "ended_at": ended,
+                "outcome": "passed",
+                "failure_reason": None,
+                "evidence": self.passing_evidence(),
+                "case_catalog_version": "acceptance-cases@264",
+                "artifact_schema_version": "herdr-flow.artifacts@1",
+                "policy_version": "herdr-flow.provider-policy@1",
+                "host_facts": {
+                    "adapter_version": "herdr-flow.trae-live-probe@3"
+                },
+                "evidence_digests": ("sha256:" + "8" * 64,),
+                "setup_facts": {"sandbox_conformance": True},
+                "lease_facts": {"isolated_core_owned": True},
+                "external_state_facts": {"default_core_touched": False},
+                "teardown_facts": {"temporary_root_removed": True},
+                "verification_facts": {
+                    "forbidden_operations_rejected": True
+                },
+                "failure_evidence": (),
+            }
+            invalid_commands = (
+                (str(executable), "-c", "network_access=true"),
+                (
+                    str(executable),
+                    "-c",
+                    'default_permissions="herdr-flow-analyzer"',
+                    "-c",
+                    (
+                        'permissions.herdr-flow-developer.filesystem={'
+                        '":minimal"="read"}'
+                    ),
+                ),
+                (
+                    str(executable),
+                    "-c",
+                    'default_permissions="herdr-flow-analyzer"',
+                    "-c",
+                    "permissions.herdr-flow-analyzer.filesystem=true",
+                ),
+            )
+
+            for command in invalid_commands:
+                with self.subTest(command=command):
+                    with self.assertRaises(ProviderCertificationError) as raised:
+                        ProviderCertificationRecord.create(
+                            **{**common, "commands": (command,)}
+                        )
+                    self.assertEqual(
+                        raised.exception.reason_code,
+                        "provider_record_command_invalid",
+                    )
+
     def test_incomplete_probe_or_nonzero_exit_cannot_be_recorded_as_pass(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import tomllib
 
 from .canonical import canonical_json_bytes
 from .digests import Sha256Digest, canonical_sha256
@@ -151,11 +152,16 @@ def _validate_commands(commands: tuple[tuple[str, ...], ...]) -> None:
             "--profile",
             "--sandbox",
         }
+        config_overrides: list[str] = []
         index = 1
         while index < len(command):
             argument = command[index]
             if argument in standalone:
                 index += 1
+                continue
+            if argument == "-c" and index + 1 < len(command):
+                config_overrides.append(command[index + 1])
+                index += 2
                 continue
             if argument in valued and index + 1 < len(command):
                 index += 2
@@ -164,6 +170,72 @@ def _validate_commands(commands: tuple[tuple[str, ...], ...]) -> None:
                 "provider_record_command_invalid",
                 "recorded Provider command is outside the safe argv shape",
             )
+        if config_overrides:
+            _validate_granular_config_overrides(tuple(config_overrides))
+
+
+def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
+    def invalid() -> None:
+        raise ProviderCertificationError(
+            "provider_record_command_invalid",
+            "recorded Provider config overrides are outside the safe argv shape",
+        )
+
+    if len(overrides) != 2:
+        invalid()
+    documents: list[dict[str, object]] = []
+    for override in overrides:
+        try:
+            document = tomllib.loads(override)
+        except (tomllib.TOMLDecodeError, ValueError):
+            invalid()
+            raise AssertionError("unreachable")
+        documents.append(document)
+    defaults = [
+        document
+        for document in documents
+        if set(document) == {"default_permissions"}
+    ]
+    permissions = [
+        document for document in documents if set(document) == {"permissions"}
+    ]
+    if len(defaults) != 1 or len(permissions) != 1:
+        invalid()
+    profile = defaults[0].get("default_permissions")
+    if (
+        not isinstance(profile, str)
+        or not profile.startswith("herdr-flow-")
+        or len(profile) == len("herdr-flow-")
+        or any(
+            character not in "abcdefghijklmnopqrstuvwxyz0123456789-"
+            for character in profile
+        )
+    ):
+        invalid()
+    permission_table = permissions[0].get("permissions")
+    if not isinstance(permission_table, dict) or set(permission_table) != {profile}:
+        invalid()
+    profile_table = permission_table.get(profile)
+    if not isinstance(profile_table, dict) or set(profile_table) != {"filesystem"}:
+        invalid()
+    filesystem = profile_table.get("filesystem")
+    if (
+        not isinstance(filesystem, dict)
+        or not filesystem
+        or filesystem.get(":minimal") != "read"
+    ):
+        invalid()
+    for path, access in filesystem.items():
+        if (
+            not isinstance(path, str)
+            or not path
+            or "\x00" in path
+            or "\n" in path
+            or "\r" in path
+            or (path != ":minimal" and not Path(path).is_absolute())
+            or access not in {"read", "write"}
+        ):
+            invalid()
 
 
 @dataclass(frozen=True, slots=True)
