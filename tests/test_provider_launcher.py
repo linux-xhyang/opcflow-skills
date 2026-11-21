@@ -314,7 +314,7 @@ class ProviderLauncherTest(unittest.TestCase):
                     + "}",
                     "-c",
                     "mcp_servers.herdr_flow_builtin={"
-                    + f'command={json.dumps(str(Path(sys.executable).resolve()))},'
+                    + f'command={json.dumps(os.path.abspath(sys.executable))},'
                     + 'args=["-m","herdr_flow.provider_tools"],'
                     + 'default_tools_approval_mode="approve",enabled=true}',
                     "--ask-for-approval",

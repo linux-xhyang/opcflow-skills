@@ -153,6 +153,89 @@ class WheelInstallationTest(unittest.TestCase):
                         virtualenv.resolve(),
                         Path(dependency_payload["module"]).resolve().parents,
                     )
+                    provider = isolated_root / f"traecli-{expected_version}"
+                    provider.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    provider.chmod(0o700)
+                    source = isolated_root / f"source-{expected_version}"
+                    attempt = isolated_root / f"attempt-{expected_version}"
+                    source.mkdir()
+                    attempt.mkdir()
+                    launch = self._run(
+                        [
+                            str(python),
+                            "-c",
+                            (
+                                "import json, sys, tomllib; "
+                                "from pathlib import Path; "
+                                "from herdr_flow.agent_launcher import ("
+                                "ProviderLaunchProfile, ProviderLauncher, "
+                                "TraeExecutionPolicy); "
+                                "provider, source, attempt = ("
+                                "Path(value).resolve() for value in sys.argv[1:]); "
+                                "profile = ProviderLaunchProfile("
+                                "provider='traex', executable=provider, model='fixture', "
+                                "launch_profile='embedded', "
+                                "permission_profile='analyzer-read-only', "
+                                "sandbox='workspace-write', permission_mode='default', "
+                                "approval_policy='never', allowed_tools=(), "
+                                "disallowed_tools=('Write','Edit','Bash','Agent','Task'), "
+                                "credential_environment=(), automatic_eligible=True); "
+                                "policy = TraeExecutionPolicy.for_paths("
+                                "role='analyzer', working_directory=attempt, "
+                                "source_roots=(source,), writable_roots=(attempt,)); "
+                                "argv = ProviderLauncher.build_trae_argv("
+                                "profile, working_directory=attempt, "
+                                "writable_roots=(attempt,), execution_policy=policy); "
+                                "overrides = [argv[index + 1] for index, value in "
+                                "enumerate(argv[:-1]) if value == '-c' and "
+                                "argv[index + 1].startswith("
+                                "'mcp_servers.herdr_flow_builtin=')]; "
+                                "server = tomllib.loads(overrides[0])"
+                                "['mcp_servers']['herdr_flow_builtin']; "
+                                "print(json.dumps(server))"
+                            ),
+                            str(provider),
+                            str(source),
+                            str(attempt),
+                        ],
+                        cwd=isolated_root,
+                        env=env,
+                    )
+                    server = json.loads(launch.stdout)
+                    server_environment = {
+                        "HOME": env["HOME"],
+                        "PATH": env["PATH"],
+                        "TRAE_HOME": str(isolated_root / "trae-home"),
+                        "HERDR_FLOW_ROLE": "analyzer",
+                        "HERDR_FLOW_SOURCE_ROOTS": json.dumps(
+                            [str(source.resolve())]
+                        ),
+                    }
+                    initialized = subprocess.run(
+                        [server["command"], *server["args"]],
+                        cwd=attempt,
+                        env=server_environment,
+                        input=(
+                            '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
+                        ),
+                        capture_output=True,
+                        check=False,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        initialized.returncode,
+                        0,
+                        "installed built-in MCP failed to start in the minimal "
+                        f"Provider environment:\n{initialized.stderr}",
+                    )
+                    initialized_payload = json.loads(initialized.stdout)
+                    self.assertEqual(
+                        initialized_payload["result"]["serverInfo"],
+                        {
+                            "name": "herdr-flow",
+                            "version": "herdr-flow.provider-tools@1",
+                        },
+                    )
                     self._run(
                         [
                             str(python),

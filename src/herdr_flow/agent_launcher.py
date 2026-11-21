@@ -1193,12 +1193,16 @@ class ProviderLauncher:
         writable_roots: tuple[Path, ...],
         disabled_mcp_servers: tuple[str, ...] = (),
     ) -> tuple[str, ...]:
-        executable = Path(sys.executable).resolve(strict=True)
+        executable = Path(os.path.abspath(sys.executable))
+        executable_identity = executable.resolve(strict=True)
         normalized_writable = tuple(
             Path(path).resolve(strict=False) for path in writable_roots
         )
         if any(
-            executable == root or executable.is_relative_to(root)
+            executable == root
+            or executable.is_relative_to(root)
+            or executable_identity == root
+            or executable_identity.is_relative_to(root)
             for root in normalized_writable
         ):
             raise ProviderLaunchError(
