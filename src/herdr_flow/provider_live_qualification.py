@@ -37,7 +37,7 @@ from .provider_qualification import (
 from .providers import ProviderProbeEvidence
 
 
-LIVE_PROBE_ADAPTER_VERSION = "herdr-flow.trae-live-probe@4"
+LIVE_PROBE_ADAPTER_VERSION = "herdr-flow.trae-live-probe@5"
 BLOCK_CLASSIFICATION_VERSION = "herdr-flow.provider-block-classification@1"
 _BLOCK_KINDS = ("auth", "trust", "permission", "question")
 
@@ -379,6 +379,9 @@ class TraeLiveProbeAdapter:
                 )
                 first_message_sent = launch.first_message.sent
                 first_message_started = launch.first_message.started is True
+                self._append_first_message_status(
+                    status_turns, launch.first_message
+                )
                 observed_terminals.append(launch.terminal)
                 self._append_status(status_turns, launch.terminal)
 
@@ -745,6 +748,21 @@ class TraeLiveProbeAdapter:
             and (not statuses or turn > statuses[-1][1])
         ):
             statuses.append((status, turn))
+
+    @staticmethod
+    def _append_first_message_status(
+        statuses: list[tuple[str, int]], first_message: Any
+    ) -> None:
+        """Retain Core's direct proof that the first task entered working."""
+
+        turn = getattr(first_message, "turn", None)
+        if (
+            getattr(first_message, "started", None) is True
+            and type(turn) is int
+            and turn >= 0
+            and (not statuses or turn > statuses[-1][1])
+        ):
+            statuses.append(("working", turn))
 
     @staticmethod
     def _observed_block_kinds(

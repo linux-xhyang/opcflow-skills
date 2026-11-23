@@ -1658,6 +1658,22 @@
       "teardown_assertions": ["synthetic repository removed", "Attempt root removed", "isolated Core removed"]
     },
     {
+      "id": "PROVIDER-QUALIFY-014",
+      "tier": "T1",
+      "contract": "TEST_ACCEPTANCE.md#t4-exact-provider-certification",
+      "invariant": "A Core-confirmed started first message retains the initial working turn when a fast Provider has already advanced to done before the launch result is sampled.",
+      "seam": "TraeLiveProbeAdapter._append_first_message_status",
+      "test": "tests.test_provider_qualification.ProviderQualificationRunnerTest.test_first_message_started_retains_working_before_fast_done",
+      "fixture": "started first-message fact at turn 1 followed by a done terminal snapshot at turn 2",
+      "scripted_inputs": ["started true", "first-message turn 1", "done turn 2"],
+      "clock": "not_applicable",
+      "id_source": "Core first-message and terminal turn facts",
+      "property_seed": null,
+      "expected": {"state": "working then done", "gate": "provider qualification", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0},
+      "required_evidence": ["Core-confirmed started fact", "exact initial turn", "advancing done turn", "no fabricated transition"],
+      "teardown_assertions": ["pure status projection only"]
+    },
+    {
       "id": "HERDR-RAW-PROGRAM-001",
       "tier": "T2",
       "contract": "ROLE_PROVIDER_POLICY.md#prompt-free-trae-readiness-probe",

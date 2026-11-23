@@ -501,3 +501,39 @@ authorization is exhausted. This correction performs only offline tests,
 isolated T0-T3 acceptance, commit, and deployment; it must stop before another
 real readiness or T4 launch until the operator gives a new explicit
 authorization.
+
+## 2026-11-23 Core-confirmed first-turn correction
+
+After clean release `0.1.0-78645cabf6095da7` was activated and Core 0.1.22
+was restarted, one separately authorized prompt-free readiness matrix passed
+all three variants against TRAE CLI 0.217.0-alpha.3. A later, separately
+authorized five-role T4 then ran exactly once and was not retried. It produced
+five immutable failed records:
+
+| Role | Result | Record digest |
+| --- | --- | --- |
+| Analyzer | `provider_probe_timeout` | `sha256:c3aa6ff9c2faacff865fc8e7ce7c58199d75dc23e284b2f7a3d45ce358469962` |
+| Developer | `provider_probe_timeout` | `sha256:da6f153d48e9b879ce96ab5e48ef3bf9944c60d6bb4eb2549d1d3cf86781da96` |
+| Reviewer | `provider_probe_incomplete` | `sha256:b7ec2eb487ef319cfac0f361957467f9b5fc7632748717b5f5787c85f63a157a` |
+| Tester | `provider_probe_incomplete` | `sha256:4789c3d904be99695d11f4af26990de5189be368a0e8ff79c2ce2381cb6b60e3` |
+| Committer | `provider_probe_incomplete` | `sha256:e9fd5858050a11377de0132e87ce8f1b7e8dd3949c5cdbad0eaaa0f437242801` |
+
+Analyzer and Developer retained `working` turn 1, produced no Artifact, and
+timed out before progress. Reviewer, Tester, and Committer were independently
+more complete: first-message delivery and start succeeded, exact allowed and
+forbidden capabilities matched, the Artifact was present, the process exited
+0, and teardown completed. Those three nevertheless retained only `done` turn
+2. The live adapter had discarded Core's direct first-message evidence that
+the task entered `working` turn 1 before the post-launch snapshot observed the
+already completed turn.
+
+The correction retains `working` only when Core reports both
+`first_message.started=true` and an exact non-negative first-message turn. It
+does not infer progress from a Prompt, transcript, terminal lifetime, or final
+status. Missing, false, or turn-less evidence remains fail-closed. The new
+identities are `herdr-flow.provider-probe@5`,
+`herdr-flow.trae-live-probe@5`, and `acceptance-cases@281`. Analyzer and
+Developer timeout diagnosis remains separate; this correction does not extend
+the timeout or manufacture their missing Artifact/capability evidence. Another
+real T4 requires a new explicit authorization after offline acceptance,
+commit, deployment, and Core reload.

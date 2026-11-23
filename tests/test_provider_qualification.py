@@ -77,6 +77,31 @@ def _granular_provider_command(executable: Path) -> tuple[str, ...]:
 
 
 class ProviderQualificationRunnerTest(unittest.TestCase):
+    def test_first_message_started_retains_working_before_fast_done(self) -> None:
+        statuses: list[tuple[str, int]] = []
+        first_message = SimpleNamespace(started=True, turn=1)
+        done = self.terminal_status(state="done", kind=None, turn=2)
+
+        TraeLiveProbeAdapter._append_first_message_status(
+            statuses, first_message
+        )
+        TraeLiveProbeAdapter._append_status(statuses, done)
+
+        self.assertEqual(statuses, [("working", 1), ("done", 2)])
+
+    def test_first_message_without_started_turn_is_not_fabricated(self) -> None:
+        for first_message in (
+            SimpleNamespace(started=False, turn=1),
+            SimpleNamespace(started=None, turn=1),
+            SimpleNamespace(started=True, turn=None),
+        ):
+            with self.subTest(first_message=first_message):
+                statuses: list[tuple[str, int]] = []
+                TraeLiveProbeAdapter._append_first_message_status(
+                    statuses, first_message
+                )
+                self.assertEqual(statuses, [])
+
     def test_inspect_git_requires_provider_artifact_to_match_observed_head(self) -> None:
         head = "a" * 40
         adapter = object.__new__(TraeLiveProbeAdapter)
@@ -917,7 +942,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return ProviderQualificationRequest(
             key=key,
             expected_capabilities=("read_source",),
-            case_catalog_version="acceptance-cases@280",
+            case_catalog_version="acceptance-cases@281",
             artifact_schema_version="herdr-flow.artifacts@1",
             policy_version="herdr-flow.provider-policy@1",
         )

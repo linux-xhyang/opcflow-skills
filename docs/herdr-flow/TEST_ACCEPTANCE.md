@@ -191,6 +191,11 @@ shape verifies:
   permission, or question status classified and failed closed;
 - termination and observer reconnection while the Provider is active.
 
+Core's first-message result is direct status evidence: `started=true` with an
+exact turn retains the initial `working` fact when a fast Provider has already
+advanced to `done` or `idle` before the post-launch terminal snapshot is
+sampled. A missing, false, or turn-less started fact never fabricates progress.
+
 Git inspection counts only when the Provider Artifact reports the exact HEAD
 independently observed by the Coordinator. A setup-time Coordinator Git read
 cannot qualify the Provider. The Committer Provider never receives staging,
