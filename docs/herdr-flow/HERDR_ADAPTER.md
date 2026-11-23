@@ -1,7 +1,7 @@
 # Herdr Adapter Contract
 
 This contract captures the lifecycle behavior validated against Herdr Core
-0.1.21. It is the boundary between the deterministic `herdr-flow` Coordinator
+0.1.22. It is the boundary between the deterministic `herdr-flow` Coordinator
 and Herdr Core. It does not define Bug workflow semantics.
 
 ## Responsibilities
@@ -103,7 +103,7 @@ the Run.
 
 ## Probe evidence
 
-An isolated Herdr Core 0.1.21 probe established that:
+An isolated Herdr Core 0.1.22 probe established that:
 
 - a status-reporting template accepted its first task with `sent=true` and
   `started=true`;

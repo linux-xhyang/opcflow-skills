@@ -26,6 +26,7 @@ from .acceptance import (
     capture_repository_acceptance_inputs,
 )
 from .digests import Sha256Digest, canonical_sha256
+from .herdr_protocol import PINNED_CORE_VERSION, PINNED_SCHEMA_SHA256
 from .identities import ExitCode
 
 
@@ -224,9 +225,7 @@ class ReleaseBuilder(Protocol):
 class OfflineReleaseBuilder:
     """Materialize one self-contained release using only the locked uv cache."""
 
-    CORE_SCHEMA_SHA256 = (
-        "b26260b211a0839a78fb6a5107a682e2ada3f418d4f678e05291e02c57bb1256"
-    )
+    CORE_SCHEMA_SHA256 = PINNED_SCHEMA_SHA256
 
     def materialize(self, plan: DeploymentPlan, destination: Path) -> None:
         uv = shutil.which("uv")
@@ -332,7 +331,7 @@ class OfflineReleaseBuilder:
             },
             "core_compatibility": [
                 {
-                    "version": "0.1.21",
+                    "version": PINNED_CORE_VERSION,
                     "protocol_generation": 1,
                     "schema_sha256": self.CORE_SCHEMA_SHA256,
                 }

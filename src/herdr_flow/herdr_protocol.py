@@ -9,9 +9,9 @@ from typing import Any, Mapping
 from .canonical import JsonValue
 from .digests import canonical_sha256
 
-PINNED_CORE_VERSION = "0.1.21"
+PINNED_CORE_VERSION = "0.1.22"
 PINNED_SCHEMA_SHA256 = (
-    "b26260b211a0839a78fb6a5107a682e2ada3f418d4f678e05291e02c57bb1256"
+    "52f03b8cf1021043b9a962b3fb891dfc06b1806754ff49ef81d4ef62afdbe6bb"
 )
 
 
@@ -37,7 +37,7 @@ def _shape(required: str = "", optional: str = "") -> MethodShape:
     )
 
 
-# Parameter names and requiredness are pinned from `hc schema` 0.1.21.  The
+# Parameter names and requiredness are pinned from `hc schema` 0.1.22.  The
 # Fake Core intentionally implements only the adapter's protocol subset.
 METHOD_SHAPES: Mapping[str, MethodShape] = {
     "hello": _shape(

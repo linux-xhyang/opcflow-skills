@@ -153,7 +153,7 @@ One short Herdr document stores only a projection such as:
 
 The document name is a short opaque identifier using the conservative
 `[a-z0-9_-]` subset and fitting Herdr's 1–32 character terminal-name limit.
-The value remains well below Herdr Core 0.1.21's 1 MiB serialized-value limit.
+The value remains well below Herdr Core 0.1.22's 1 MiB serialized-value limit.
 
 Every update uses the opaque version returned by the latest `doc.get`. A CAS
 conflict causes reread and reconciliation; it is never overwritten. A missing

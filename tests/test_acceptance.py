@@ -28,7 +28,7 @@ class AcceptanceCatalogTest(unittest.TestCase):
         catalog = AcceptanceCatalog.load(REPO_ROOT / "tests" / "acceptance-cases.json")
 
         self.assertEqual(catalog.schema, "herdr-flow.acceptance-catalog@1")
-        self.assertEqual(len(catalog.cases), 277)
+        self.assertEqual(len(catalog.cases), 280)
         self.assertEqual(
             frozenset(catalog.stable_reason_codes), BUG_ESCALATION_REASON_CODES
         )
@@ -175,9 +175,9 @@ class AcceptanceManifestTest(unittest.TestCase):
                 ),
                 host={"os": "darwin", "architecture": "arm64"},
                 core_contract={
-                    "version": "0.1.21",
+                    "version": "0.1.22",
                     "protocol_generation": 1,
-                    "schema_sha256": "b26260b211a0839a78fb6a5107a682e2ada3f418d4f678e05291e02c57bb1256",
+                    "schema_sha256": "52f03b8cf1021043b9a962b3fb891dfc06b1806754ff49ef81d4ef62afdbe6bb",
                 },
             )
 
@@ -200,9 +200,9 @@ class AcceptanceManifestTest(unittest.TestCase):
                 ),
                 host={"os": "darwin", "architecture": "arm64"},
                 core_contract={
-                    "version": "0.1.21",
+                    "version": "0.1.22",
                     "protocol_generation": 1,
-                    "schema_sha256": "b26260b211a0839a78fb6a5107a682e2ada3f418d4f678e05291e02c57bb1256",
+                    "schema_sha256": "52f03b8cf1021043b9a962b3fb891dfc06b1806754ff49ef81d4ef62afdbe6bb",
                 },
             )
 
@@ -229,9 +229,9 @@ class AcceptanceManifestTest(unittest.TestCase):
                 ),
                 host={"os": "darwin", "architecture": "arm64"},
                 core_contract={
-                    "version": "0.1.21",
+                    "version": "0.1.22",
                     "protocol_generation": 1,
-                    "schema_sha256": "b26260b211a0839a78fb6a5107a682e2ada3f418d4f678e05291e02c57bb1256",
+                    "schema_sha256": "52f03b8cf1021043b9a962b3fb891dfc06b1806754ff49ef81d4ef62afdbe6bb",
                 },
             )
 

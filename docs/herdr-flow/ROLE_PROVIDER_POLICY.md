@@ -139,13 +139,22 @@ read-only operations: Analyzer/Developer/Reviewer/Tester may read, list, and
 literal-search approved source roots; Committer may inspect bounded HEAD,
 status, working-tree diff, and cached diff facts. Provider tools never own a
 build, test, device, stage, commit, shell, or arbitrary filesystem effect.
+The replacement MCP table supplies an explicit `env` override table containing
+only `HERDR_FLOW_ROLE` and canonical `HERDR_FLOW_SOURCE_ROOTS`. Those values are
+derived from the validated execution policy rather than copied from native
+TRAE configuration; arbitrary environment names, credentials, Artifact paths,
+and writable-root policy are never accepted by this argv seam. The built-in
+server consumes only those two policy keys. This is an allowlist claim about
+Coordinator-owned overrides and server inputs, not a claim that TRAE replaces
+the operating-system base environment inherited by a stdio child.
 
 TRAE merges user MCP configuration with command-line overrides. Before launch,
 the Coordinator reads only the MCP server names from the base and selected
 native profile, disables every non-built-in server with a per-server
 `enabled=false` override, and fully replaces any stale
 `herdr_flow_builtin` table. Server URLs, commands, headers, environment values,
-and credentials never enter argv or certification records. The full native
+and credentials read from native configuration never enter argv or
+certification records. The full native
 base/profile config bytes are digest-bound to the certification key, so an MCP
 inventory or approval-policy change invalidates the prior qualification.
 
@@ -190,6 +199,12 @@ root. The repository is supplied as read-only input.
   plumbing plus local raw-blob comparison; repository-configured clean
   filters, diff drivers, pagers, hooks, and fsmonitor programs are never
   executed.
+- Launcher construction and certification both require MCP source roots to
+  equal all and only the canonical non-minimal `read` entries in the granular
+  filesystem policy. Analyzer, Reviewer, Tester, and Committer reject source
+  and writable overlap in either direction. Developer permits only explicit
+  writable descendants of a source root and rejects a writable source root or
+  writable ancestor.
 - Virtual `Herdr(run_allowlisted)` and `Herdr(run_controlled_tests)` tool names
   are rejected because TRAE accepts only `Bash(pattern)` CLI overrides and
   those overrides are not an exclusive command allowlist. Build, test,
@@ -323,6 +338,11 @@ repository and Attempt directory are removed before the lock is released.
 
 A version, path, or profile change invalidates the certification. Workflow
 start fails with a provider-readiness error until the new tuple passes.
+The launcher digest covers every module that defines launch argv, certification
+validation, built-in MCP tools, or the closed role/source-authority policy.
+A passing record contains at least one exact canonical Provider argv with the
+complete granular filesystem and built-in MCP table; login-status or
+policy-free commands alone can be retained only as failed diagnostic evidence.
 The executable is rehashed before readiness, after readiness, and immediately
 before final execution. Certification directories are private
 Coordinator-owned `0700` directories; record files are non-symlink,

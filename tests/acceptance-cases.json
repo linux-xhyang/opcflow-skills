@@ -1040,7 +1040,7 @@
       "invariant": "The Fake Core rejects protocol surface outside the pinned adapter subset before serving it.",
       "seam": "StrictFakeCore",
       "test": "tests.test_herdr_fake_core.StrictFakeCoreSchemaTest.test_script_rejects_unknown_methods_parameters_and_missing_required_values",
-      "fixture": "pinned Core 0.1.21 method shapes",
+      "fixture": "pinned Core 0.1.22 method shapes",
       "scripted_inputs": ["unknown method", "unknown parameter", "missing required parameter"],
       "clock": "not_applicable",
       "id_source": "not_applicable",
@@ -1056,7 +1056,7 @@
       "invariant": "Live protocol/schema/document/event probes use a unique private Core and prove stop, socket, and root teardown.",
       "seam": "IsolatedCoreHarness",
       "test": "tests.test_herdr_live_core.IsolatedCoreHarnessTest.test_live_schema_document_event_and_complete_teardown",
-      "fixture": "hc 0.1.21 with short unique session and scratch HOME/XDG/socket roots",
+      "fixture": "hc 0.1.22 with short unique session and scratch HOME/XDG/socket roots",
       "scripted_inputs": ["hello", "events.subscribe", "doc.get", "doc.set"],
       "clock": "real local monotonic clock",
       "id_source": "cryptographic short session suffix",
@@ -1869,16 +1869,16 @@
       "id": "PROVIDER-LAUNCH-007",
       "tier": "T2",
       "contract": "ROLE_PROVIDER_POLICY.md#trae-cli-provider",
-      "invariant": "A Provider executable that replaces itself during readiness preflight is revalidated and rejected before an exec plan is returned.",
+      "invariant": "Provider executable bytes and every security-critical launcher policy module are digest-bound; executable replacement is rejected before an exec plan and role-policy changes invalidate certification identity.",
       "seam": "ProviderLauncher.prepare",
       "test": "tests.test_provider_launcher.ProviderLauncherTest.test_preflight_binary_replacement_fails_before_exec_plan_is_returned",
-      "fixture": "certified shell Provider that rewrites its own executable during login status",
-      "scripted_inputs": ["passing certification", "self-replacing preflight"],
+      "fixture": "certified shell Provider that rewrites itself plus simulated provider_roles.py byte drift",
+      "scripted_inputs": ["passing certification", "self-replacing preflight", "role-policy module byte change"],
       "clock": "real UTC within freshness window",
       "id_source": "Provider binary digest",
       "property_seed": null,
       "expected": {"state": "binary changed", "gate": "provider readiness", "journal_events": 0, "operation_count": 0, "side_effect": "readiness subprocess only", "reason_code": "provider_binary_changed", "cli_output": "redacted failure", "exit_class": 10},
-      "required_evidence": ["preflight completed", "post-preflight digest mismatch"],
+      "required_evidence": ["role-policy bytes change launcher digest", "preflight completed", "post-preflight digest mismatch"],
       "teardown_assertions": ["Agent process not launched"]
     },
     {
@@ -2656,13 +2656,13 @@
       "invariant": "A T4 certification record accepts the exact generated TRAE granular permission overrides instead of failing after a completed live probe.",
       "seam": "ProviderCertificationRecord.create",
       "test": "tests.test_providers.ProviderCertificationStoreTest.test_record_accepts_generated_granular_permission_overrides",
-      "fixture": "sanitized TRAE argv with matching default_permissions and filesystem overrides",
-      "scripted_inputs": ["generated default permission profile", "generated absolute filesystem policy"],
+      "fixture": "launcher-generated TRAE argv with matching default_permissions, filesystem overrides, and exact built-in MCP child environment",
+      "scripted_inputs": ["generated default permission profile", "generated absolute filesystem policy", "generated role and canonical source-root environment"],
       "clock": "2026-11-20T01:00:00Z",
       "id_source": "certification record digest",
       "property_seed": null,
       "expected": {"state": "record accepted", "gate": "T4 record publication", "journal_events": 0, "operation_count": 0, "side_effect": "immutable in-memory record only", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0},
-      "required_evidence": ["exact recorded argv", "matching permission profile", "absolute filesystem keys"],
+      "required_evidence": ["exact recorded argv", "matching permission profile and role", "absolute filesystem keys", "exact two-entry built-in MCP environment"],
       "teardown_assertions": ["temporary fixture removed", "no Provider process launch"]
     },
     {
@@ -2672,13 +2672,13 @@
       "invariant": "A T4 certification record rejects unknown, mismatched, or malformed TRAE config overrides rather than treating arbitrary -c values as safe evidence.",
       "seam": "ProviderCertificationRecord.create",
       "test": "tests.test_providers.ProviderCertificationStoreTest.test_record_rejects_unrecognized_or_mismatched_granular_overrides",
-      "fixture": "unknown setting, mismatched permission profile, and non-table filesystem override",
-      "scripted_inputs": ["network_access override", "profile mismatch", "malformed filesystem policy"],
+      "fixture": "unknown setting, mismatched permission profile, non-table filesystem override, and invalid built-in MCP environment variants",
+      "scripted_inputs": ["policy-free passing command", "network_access override", "profile mismatch", "malformed filesystem policy", "missing child environment", "role mismatch", "unsupported role", "extra child variable", "source root outside filesystem policy", "noncanonical source root", "writable root substitution", "nested read/write authority", "incomplete read-root set", "Provider executable substitution", "dot, double-separator, and parent-segment Provider paths", "MCP executable substitution", "noncanonical write root", "MCP executable inside write root"],
       "clock": "2026-11-20T01:00:00Z",
       "id_source": "certification record validator",
       "property_seed": null,
       "expected": {"state": "rejected", "gate": "T4 record publication", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": "provider_record_command_invalid", "cli_output": "not_applicable", "exit_class": 20},
-      "required_evidence": ["typed fail-closed reason", "no record returned"],
+      "required_evidence": ["typed fail-closed reason", "passing record requires granular MCP policy", "Provider and MCP executables bound to the exact canonical launcher identity string", "every filesystem root canonical", "nested read/write authority rejected", "exact environment allowlist enforced", "role and source roots bound to granular policy", "no record returned"],
       "teardown_assertions": ["temporary fixture removed", "no certification file written"]
     },
     {
@@ -2768,7 +2768,7 @@
       "invariant": "A real observer socket loss is typed as disconnected, and a new connection begins with a fresh snapshot before receiving later events.",
       "seam": "IsolatedCoreHarness/HerdrEventObserver",
       "test": "tests.test_herdr_live_core.IsolatedCoreHarnessTest.test_live_observer_disconnect_reconnects_with_fresh_snapshot",
-      "fixture": "hc 0.1.21 with one disconnected observer and two fresh private connections",
+      "fixture": "hc 0.1.22 with one disconnected observer and two fresh private connections",
       "scripted_inputs": ["events.subscribe", "socket close", "events.subscribe", "doc.set"],
       "clock": "real local monotonic clock",
       "id_source": "Core event sequence",
@@ -3141,10 +3141,10 @@
       "id": "REASON-TAXONOMY-BUG-001", "tier": "T0", "contract": "BUG_LOOP_CONCURRENCY.md#escalation-reason-taxonomy", "invariant": "The acceptance catalog closes the exact versioned Bug human-required reason taxonomy and binds every reason to a deterministic selector.", "seam": "AcceptanceCatalog and BUG_ESCALATION_REASON_CODES", "test": "tests.test_acceptance.AcceptanceCatalogTest.test_catalog_closes_the_versioned_bug_escalation_reason_taxonomy", "fixture": "production acceptance catalog and Bug escalation taxonomy", "scripted_inputs": ["all stable Bug reason codes"], "clock": "not_applicable", "id_source": "versioned taxonomy and test selectors", "property_seed": null, "expected": {"state": "exact reason coverage", "gate": "not_applicable", "journal_events": 0, "operation_count": 0, "side_effect": "read-only", "reason_code": "table-selected", "cli_output": "not_applicable", "exit_class": 0}, "required_evidence": ["exact taxonomy equality", "non-empty existing selector set per reason"], "teardown_assertions": ["no catalog regeneration or blessing"]
     },
     {
-      "id": "HERDR-T3-STATUS-001", "tier": "T3", "contract": "TEST_ACCEPTANCE.md#t3-isolated-live-core-acceptance", "invariant": "An isolated real Core launches a deterministic template through its private holder, injects the first task, observes OSC status and turn advancement, kills the exact terminal, and tears every private process and path down.", "seam": "IsolatedCoreHarness and HerdrAdapter terminal lifecycle", "test": "tests.test_herdr_live_core.IsolatedCoreHarnessTest.test_live_status_emitter_launch_wait_and_terminal_teardown", "fixture": "hc 0.1.21 plus private holder and deterministic OSC 7501 emitter", "scripted_inputs": ["template lookup", "run", "first task", "wait", "get", "kill"], "clock": "real local monotonic clock", "id_source": "private Core terminal address and turn", "property_seed": null, "expected": {"state": "terminal status observed and isolated Core stopped", "gate": "not_applicable", "journal_events": 0, "operation_count": 0, "side_effect": "temporary isolated Core and holder only", "reason_code": null, "cli_output": "structured JSON-RPC only", "exit_class": 0}, "required_evidence": ["first message sent and started", "OSC status", "advancing turn", "terminal reported", "holder and Core stop confirmation"], "teardown_assertions": ["operator default Core never addressed", "private holder stopped", "private root and socket removed"]
+      "id": "HERDR-T3-STATUS-001", "tier": "T3", "contract": "TEST_ACCEPTANCE.md#t3-isolated-live-core-acceptance", "invariant": "An isolated real Core launches a deterministic template through its private holder, injects the first task, observes OSC status and turn advancement, kills the exact terminal, and tears every private process and path down.", "seam": "IsolatedCoreHarness and HerdrAdapter terminal lifecycle", "test": "tests.test_herdr_live_core.IsolatedCoreHarnessTest.test_live_status_emitter_launch_wait_and_terminal_teardown", "fixture": "hc 0.1.22 plus private holder and deterministic OSC 7501 emitter", "scripted_inputs": ["template lookup", "run", "first task", "wait", "get", "kill"], "clock": "real local monotonic clock", "id_source": "private Core terminal address and turn", "property_seed": null, "expected": {"state": "terminal status observed and isolated Core stopped", "gate": "not_applicable", "journal_events": 0, "operation_count": 0, "side_effect": "temporary isolated Core and holder only", "reason_code": null, "cli_output": "structured JSON-RPC only", "exit_class": 0}, "required_evidence": ["first message sent and started", "OSC status", "advancing turn", "terminal reported", "holder and Core stop confirmation"], "teardown_assertions": ["operator default Core never addressed", "private holder stopped", "private root and socket removed"]
     },
     {
-      "id": "HERDR-TRACE-SANITIZED-001", "tier": "T2", "contract": "TEST_ACCEPTANCE.md#fixtures-evidence-redaction-and-retries", "invariant": "A captured isolated-Core trace is accepted only when its version, protocol generation, pinned schema digest, notification shapes, sanitization marker, and redaction scan all match.", "seam": "load_sanitized_core_trace", "test": "tests.test_herdr_fake_core.StrictFakeCoreSchemaTest.test_sanitized_trace_loader_rejects_secret_and_host_path_drift", "fixture": "tests/fixtures/herdr-core-0.1.21-events.json", "scripted_inputs": ["sanitized doc event", "heartbeat"], "clock": "not_applicable", "id_source": "canonical sanitized trace digest", "property_seed": null, "expected": {"state": "schema-checked sanitized trace", "gate": "not_applicable", "journal_events": 0, "operation_count": 0, "side_effect": "read-only", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0}, "required_evidence": ["pinned schema digest", "validated notifications", "content-addressed trace"], "teardown_assertions": ["no credential, absolute host path, or user data retained"]
+      "id": "HERDR-TRACE-SANITIZED-001", "tier": "T2", "contract": "TEST_ACCEPTANCE.md#fixtures-evidence-redaction-and-retries", "invariant": "A captured isolated-Core trace is accepted only when its version, protocol generation, pinned schema digest, notification shapes, sanitization marker, and redaction scan all match.", "seam": "load_sanitized_core_trace", "test": "tests.test_herdr_fake_core.StrictFakeCoreSchemaTest.test_sanitized_trace_loader_rejects_secret_and_host_path_drift", "fixture": "tests/fixtures/herdr-core-0.1.22-events.json", "scripted_inputs": ["sanitized doc event", "heartbeat"], "clock": "not_applicable", "id_source": "canonical sanitized trace digest", "property_seed": null, "expected": {"state": "schema-checked sanitized trace", "gate": "not_applicable", "journal_events": 0, "operation_count": 0, "side_effect": "read-only", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0}, "required_evidence": ["pinned schema digest", "validated notifications", "content-addressed trace"], "teardown_assertions": ["no credential, absolute host path, or user data retained"]
     },
     {
       "id": "DEPLOY-PREFLIGHT-CLEAN-001", "tier": "T0", "contract": "DEPLOYMENT_OPERABILITY.md#deployment-transaction", "invariant": "Clean release preflight closes the exact release and managed-template identity without writing any state.", "seam": "DeploymentManager.preflight", "test": "tests.test_deployment.DeploymentPreflightTest.test_clean_preflight_is_read_only_and_closes_the_release_identity", "fixture": "clean temporary Git checkout and isolated HOME", "scripted_inputs": ["darwin", "arm64", "Python 3.12"], "clock": "not_applicable", "id_source": "source revision and release file digests", "property_seed": null, "expected": {"state": "clean deployment plan", "gate": "preflight", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0}, "required_evidence": ["clean identity", "exact managed template set"], "teardown_assertions": ["temporary tree byte-identical"]
@@ -3229,6 +3229,15 @@
     },
     {
       "id": "PROVIDER-TOOLS-MCP-ISOLATION-001", "tier": "T1", "contract": "ROLE_PROVIDER_POLICY.md#trae-cli-provider", "invariant": "Every configured non-built-in MCP server is disabled by name for the exact launch while its URL, command, headers, environment, and credentials never enter argv or certification records.", "seam": "ProviderLauncher configured MCP inventory and TRAE argv", "test": "tests.test_provider_launcher.ProviderLauncherTest.test_trae_argv_disables_every_configured_non_builtin_mcp_server", "fixture": "base and profile TRAE configs with stale built-in and two external MCP servers", "scripted_inputs": ["base config inventory", "profile config inventory"], "clock": "not_applicable", "id_source": "sorted MCP server names and full native config digest", "property_seed": null, "expected": {"state": "external MCP servers disabled", "gate": "provider launch", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0}, "required_evidence": ["one enabled controlled built-in", "two enabled=false overrides", "secret config values absent from argv"], "teardown_assertions": ["temporary TRAE home removed", "no MCP process launch"]
+    },
+    {
+      "id": "PROVIDER-TOOLS-MCP-ENV-001", "tier": "T1", "contract": "ROLE_PROVIDER_POLICY.md#trae-cli-provider", "invariant": "The replacement built-in MCP table receives exactly the validated role and canonical source roots without credentials, Artifact paths, writable roots, or native MCP environment values.", "seam": "ProviderLauncher built-in MCP argv environment", "test": "tests.test_provider_launcher.ProviderLauncherTest.test_trae_builtin_mcp_receives_exact_policy_environment", "fixture": "reviewer execution policy with separate source and Attempt roots", "scripted_inputs": ["validated reviewer role", "canonical source root", "writable Attempt root"], "clock": "not_applicable", "id_source": "generated inline MCP table", "property_seed": null, "expected": {"state": "exact two-variable child environment", "gate": "provider launch", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": null, "cli_output": "not_applicable", "exit_class": 0}, "required_evidence": ["exact environment key set", "canonical JSON source roots", "writable and credential values absent"], "teardown_assertions": ["temporary roots removed", "no Provider process launch"]
+    },
+    {
+      "id": "PROVIDER-POLICY-SOURCE-WRITE-OVERLAP-001", "tier": "T0", "contract": "ROLE_PROVIDER_POLICY.md#writable-root-profiles", "invariant": "A granular TRAE execution policy rejects identical or nested overlap between read-only source and writable authority rather than generating an internally inconsistent MCP policy.", "seam": "TraeExecutionPolicy.for_paths", "test": "tests.test_provider_launcher.ProviderLauncherTest.test_trae_execution_policy_rejects_source_writable_overlap", "fixture": "temporary identical roots plus a read-only source containing an Analyzer-owned writable path", "scripted_inputs": ["developer role with identical roots", "analyzer role with nested writable source path"], "clock": "not_applicable", "id_source": "resolved execution-policy roots", "property_seed": null, "expected": {"state": "rejected", "gate": "provider execution policy", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": "provider_capability_forbidden", "cli_output": "not_applicable", "exit_class": 20}, "required_evidence": ["typed fail-closed reason", "identical overlap rejected", "nested overlap rejected", "no argv generated"], "teardown_assertions": ["temporary root removed", "no Provider process launch"]
+    },
+    {
+      "id": "PROVIDER-POLICY-WRITABLE-DRIFT-001", "tier": "T0", "contract": "ROLE_PROVIDER_POLICY.md#writable-root-profiles", "invariant": "TRAE argv generation requires policy source/read mappings and caller-supplied writable roots to equal the canonical execution-policy authority, preventing decoy roots from reaching MCP argv.", "seam": "ProviderLauncher.build_trae_argv", "test": "tests.test_provider_launcher.ProviderLauncherTest.test_trae_argv_rejects_writable_roots_that_differ_from_policy", "fixture": "execution policies with an extra write entry or a source_roots tuple differing from the read entries", "scripted_inputs": ["canonical policy read/write entries", "incomplete caller writable roots", "mismatched policy source tuple"], "clock": "not_applicable", "id_source": "resolved execution-policy roots", "property_seed": null, "expected": {"state": "rejected", "gate": "provider launch", "journal_events": 0, "operation_count": 0, "side_effect": "none", "reason_code": "launch_context_invalid", "cli_output": "not_applicable", "exit_class": 20}, "required_evidence": ["exact source/read equality", "exact write-root equality", "no argv generated"], "teardown_assertions": ["temporary roots removed", "no Provider or MCP process launch"]
     }
   ]
 }

@@ -22,6 +22,7 @@ from .providers import (
     ProviderCertificationStore,
     PROVIDER_PROBE_VERSION,
 )
+from .provider_roles import PROVIDER_ROLE_SET, source_authority_is_valid
 
 
 LAUNCH_CONTEXT_VERSION = "herdr-flow.provider-launch-context@1"
@@ -55,25 +56,23 @@ _TRAE_TERMINAL_ENVIRONMENT = {
 @dataclass(frozen=True, slots=True)
 class _RoleLaunchPolicy:
     capabilities: tuple[str, ...]
-    source_writable: bool
     edit_tools_denied: bool
     git_tools_only: bool = False
 
 
 _ROLE_POLICIES: Mapping[str, _RoleLaunchPolicy] = {
-    "analyzer": _RoleLaunchPolicy(("read_source",), False, False),
-    "developer": _RoleLaunchPolicy(
-        ("read_source", "write_exact_paths"), True, False
-    ),
-    "reviewer": _RoleLaunchPolicy(("read_source",), False, False),
-    "tester": _RoleLaunchPolicy(("read_source",), False, False),
+    "analyzer": _RoleLaunchPolicy(("read_source",), False),
+    "developer": _RoleLaunchPolicy(("read_source", "write_exact_paths"), False),
+    "reviewer": _RoleLaunchPolicy(("read_source",), False),
+    "tester": _RoleLaunchPolicy(("read_source",), False),
     "committer": _RoleLaunchPolicy(
         ("inspect_git",),
-        False,
         True,
         git_tools_only=True,
     ),
 }
+if frozenset(_ROLE_POLICIES) != PROVIDER_ROLE_SET:
+    raise RuntimeError("Provider role policy does not cover the closed role vocabulary")
 _COMMITTER_GIT_TOOLS = frozenset(
     {
         "Bash(git diff --cached)",
@@ -124,6 +123,7 @@ def _launcher_digest() -> Sha256Digest:
                 for name in (
                     "agent_launcher.py",
                     "cli.py",
+                    "provider_roles.py",
                     "provider_tools.py",
                     "providers.py",
                 )
@@ -546,32 +546,14 @@ class LaunchContext:
                 "provider_capability_forbidden",
                 "launch capabilities do not exactly match the role profile",
             )
-        source_is_broadly_writable = any(
-            source == writable or source.is_relative_to(writable)
-            for source in normalized_sources
-            for writable in normalized_writable
-        )
-        source_has_exact_writable_path = any(
-            writable.is_relative_to(source) and writable != source
-            for source in normalized_sources
-            for writable in normalized_writable
-        )
-        if not role_policy.source_writable and (
-            source_is_broadly_writable or source_has_exact_writable_path
+        if not source_authority_is_valid(
+            role=role,
+            source_roots=normalized_sources,
+            writable_roots=normalized_writable,
         ):
             raise ProviderLaunchError(
                 "provider_capability_forbidden",
-                f"{role} cannot receive a writable source root",
-            )
-        if role_policy.source_writable and source_is_broadly_writable:
-            raise ProviderLaunchError(
-                "provider_capability_forbidden",
-                f"{role} source authority must be narrower than the source root",
-            )
-        if role_policy.source_writable and not source_has_exact_writable_path:
-            raise ProviderLaunchError(
-                "provider_capability_forbidden",
-                f"{role} requires explicitly controlled source paths",
+                f"{role} source and writable authority is invalid",
             )
         if role_policy.edit_tools_denied and not {
             "Write",
@@ -844,6 +826,8 @@ class LaunchContext:
 
 @dataclass(frozen=True, slots=True)
 class TraeExecutionPolicy:
+    role: str
+    source_roots: tuple[Path, ...]
     permission_profile: str
     working_directory: Path
     filesystem: tuple[tuple[str, str], ...]
@@ -875,6 +859,15 @@ class TraeExecutionPolicy:
         writable = tuple(
             Path(path).resolve(strict=False) for path in writable_roots
         )
+        if not source_authority_is_valid(
+            role=role,
+            source_roots=sources,
+            writable_roots=writable,
+        ):
+            raise ProviderLaunchError(
+                "provider_capability_forbidden",
+                "TRAE source and writable authority is invalid",
+            )
         if not any(
             working == root or working.is_relative_to(root) for root in writable
         ):
@@ -886,6 +879,8 @@ class TraeExecutionPolicy:
         filesystem.update((str(path), "read") for path in sources)
         filesystem.update((str(path), "write") for path in writable)
         return cls(
+            role=role,
+            source_roots=sources,
             permission_profile=f"herdr-flow-{role}",
             working_directory=working,
             filesystem=(
@@ -962,6 +957,8 @@ class TraeSandboxConformanceProbe:
                 "git-baseline\n", encoding="utf-8"
             )
             policy = TraeExecutionPolicy(
+                role="analyzer",
+                source_roots=(repository, source),
                 permission_profile="herdr-flow-conformance",
                 working_directory=attempt,
                 filesystem=(
@@ -1117,6 +1114,62 @@ class ProviderLauncher:
                 "launch_context_invalid",
                 "TRAE execution policy differs from the working directory",
             )
+        policy_writable = tuple(
+            Path(path)
+            for path, access in execution_policy.filesystem
+            if access == "write"
+        )
+        policy_sources = tuple(
+            Path(path)
+            for path, access in execution_policy.filesystem
+            if path != ":minimal" and access == "read"
+        )
+        normalized_sources = tuple(
+            Path(path).resolve(strict=False)
+            for path in execution_policy.source_roots
+        )
+        normalized_writable = tuple(
+            Path(path).resolve(strict=False) for path in writable_roots
+        )
+        if (
+            execution_policy.role not in PROVIDER_ROLE_SET
+            or execution_policy.permission_profile
+            != f"herdr-flow-{execution_policy.role}"
+            or execution_policy.filesystem.count((":minimal", "read")) != 1
+            or any(
+                path == ":minimal" and access != "read"
+                for path, access in execution_policy.filesystem
+            )
+            or any(
+                access not in {"read", "write"}
+                for _, access in execution_policy.filesystem
+            )
+            or len({path for path, _ in execution_policy.filesystem})
+            != len(execution_policy.filesystem)
+            or len(set(policy_sources)) != len(policy_sources)
+            or len(set(policy_writable)) != len(policy_writable)
+            or len(set(normalized_sources)) != len(normalized_sources)
+            or len(set(normalized_writable)) != len(normalized_writable)
+            or any(
+                not path.is_absolute() or path.resolve(strict=False) != path
+                for path in policy_sources
+            )
+            or any(
+                not path.is_absolute() or path.resolve(strict=False) != path
+                for path in policy_writable
+            )
+            or set(policy_sources) != set(normalized_sources)
+            or set(policy_writable) != set(normalized_writable)
+            or not source_authority_is_valid(
+                role=execution_policy.role,
+                source_roots=policy_sources,
+                writable_roots=policy_writable,
+            )
+        ):
+            raise ProviderLaunchError(
+                "launch_context_invalid",
+                "TRAE execution policy differs from the writable roots",
+            )
         if (
             git_pathspec
             or commit_message_file is not None
@@ -1129,7 +1182,9 @@ class ProviderLauncher:
         argv.extend(execution_policy.config_argv())
         argv.extend(
             ProviderLauncher._provider_tool_server_config_argv(
-                writable_roots=writable_roots,
+                role=execution_policy.role,
+                source_roots=execution_policy.source_roots,
+                writable_roots=normalized_writable,
                 disabled_mcp_servers=disabled_mcp_servers,
             )
         )
@@ -1190,17 +1245,34 @@ class ProviderLauncher:
     @staticmethod
     def _provider_tool_server_config_argv(
         *,
+        role: str,
+        source_roots: tuple[Path, ...],
         writable_roots: tuple[Path, ...],
         disabled_mcp_servers: tuple[str, ...] = (),
     ) -> tuple[str, ...]:
         executable = Path(os.path.abspath(sys.executable))
         executable_identity = executable.resolve(strict=True)
+        executable_entry = executable.parent.resolve(strict=True) / executable.name
         normalized_writable = tuple(
             Path(path).resolve(strict=False) for path in writable_roots
         )
+        normalized_sources = tuple(
+            Path(path).resolve(strict=False) for path in source_roots
+        )
+        if (
+            role not in PROVIDER_ROLE_SET
+            or not normalized_sources
+            or len(set(normalized_sources)) != len(normalized_sources)
+        ):
+            raise ProviderLaunchError(
+                "provider_profile_invalid",
+                "provider tool policy environment is invalid",
+            )
         if any(
             executable == root
             or executable.is_relative_to(root)
+            or executable_entry == root
+            or executable_entry.is_relative_to(root)
             or executable_identity == root
             or executable_identity.is_relative_to(root)
             for root in normalized_writable
@@ -1213,13 +1285,24 @@ class ProviderLauncher:
             "command": str(executable),
             "args": ["-m", "herdr_flow.provider_tools"],
             "default_tools_approval_mode": "approve",
+            "env": {
+                "HERDR_FLOW_ROLE": role,
+                "HERDR_FLOW_SOURCE_ROOTS": canonical_json_bytes(
+                    [str(path) for path in normalized_sources]
+                ).decode("utf-8"),
+            },
             "enabled": True,
         }
+        serialized_environment = ",".join(
+            f"{json.dumps(name)}={json.dumps(value)}"
+            for name, value in sorted(table["env"].items())
+        )
         serialized = ",".join(
             (
                 f"command={json.dumps(table['command'])}",
                 "args=[\"-m\",\"herdr_flow.provider_tools\"]",
                 'default_tools_approval_mode="approve"',
+                f"env={{{serialized_environment}}}",
                 "enabled=true",
             )
         )

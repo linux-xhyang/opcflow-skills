@@ -7,12 +7,14 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import tomllib
 
 from .canonical import canonical_json_bytes
 from .digests import Sha256Digest, canonical_sha256
 from .identities import ReasonCode
+from .provider_roles import PROVIDER_ROLE_SET, source_authority_is_valid
 
 
 CERTIFICATION_KEY_VERSION = "herdr-flow.provider-certification-key@1"
@@ -101,7 +103,12 @@ def _validate_facts(name: str, value: Mapping[str, object]) -> dict[str, object]
     return copied
 
 
-def _validate_commands(commands: tuple[tuple[str, ...], ...]) -> None:
+def _validate_commands(
+    commands: tuple[tuple[str, ...], ...],
+    *,
+    provider_executable: Path,
+    require_granular_policy: bool,
+) -> None:
     forbidden = (
         "--api-key",
         "--api_key",
@@ -111,10 +118,22 @@ def _validate_commands(commands: tuple[tuple[str, ...], ...]) -> None:
         "--secret",
         "--token",
     )
+    expected_provider = provider_executable.resolve(strict=False)
+    granular_policy_observed = False
     for command in commands:
         if not command or any(not isinstance(argument, str) for argument in command):
             raise ProviderCertificationError(
                 "provider_certification_invalid", "recorded commands cannot be empty"
+            )
+        recorded_provider_text = command[0]
+        recorded_provider = Path(recorded_provider_text)
+        if (
+            not recorded_provider.is_absolute()
+            or recorded_provider_text != str(expected_provider)
+        ):
+            raise ProviderCertificationError(
+                "provider_record_command_invalid",
+                "recorded Provider executable differs from the certification key",
             )
         arguments = tuple(argument.lower().replace("-", "_") for argument in command[1:])
         if any(
@@ -172,6 +191,12 @@ def _validate_commands(commands: tuple[tuple[str, ...], ...]) -> None:
             )
         if config_overrides:
             _validate_granular_config_overrides(tuple(config_overrides))
+            granular_policy_observed = True
+    if require_granular_policy and not granular_policy_observed:
+        raise ProviderCertificationError(
+            "provider_record_command_invalid",
+            "passing certification requires a granular Provider policy command",
+        )
 
 
 def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
@@ -209,10 +234,12 @@ def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
     ):
         invalid()
     profile = defaults[0].get("default_permissions")
+    role = profile.removeprefix("herdr-flow-") if isinstance(profile, str) else ""
     if (
         not isinstance(profile, str)
         or not profile.startswith("herdr-flow-")
         or len(profile) == len("herdr-flow-")
+        or role not in PROVIDER_ROLE_SET
         or any(
             character not in "abcdefghijklmnopqrstuvwxyz0123456789-"
             for character in profile
@@ -233,6 +260,9 @@ def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
     ):
         invalid()
     for path, access in filesystem.items():
+        filesystem_path = (
+            Path(path) if isinstance(path, str) and path != ":minimal" else None
+        )
         if (
             not isinstance(path, str)
             or not path
@@ -240,6 +270,13 @@ def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
             or "\n" in path
             or "\r" in path
             or (path != ":minimal" and not Path(path).is_absolute())
+            or (
+                filesystem_path is not None
+                and (
+                    str(filesystem_path) != path
+                    or filesystem_path.resolve(strict=False) != filesystem_path
+                )
+            )
             or access not in {"read", "write"}
         ):
             invalid()
@@ -258,15 +295,83 @@ def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
     if (
         not isinstance(server, dict)
         or set(server)
-        != {"command", "args", "default_tools_approval_mode", "enabled"}
+        != {"command", "args", "default_tools_approval_mode", "env", "enabled"}
         or not isinstance(server.get("command"), str)
         or not server["command"]
         or "\x00" in server["command"]
         or "\n" in server["command"]
         or not Path(server["command"]).is_absolute()
+        or server["command"] != str(Path(os.path.abspath(sys.executable)))
         or server.get("args") != ["-m", "herdr_flow.provider_tools"]
         or server.get("default_tools_approval_mode") != "approve"
         or server.get("enabled") is not True
+    ):
+        invalid()
+    server_executable = Path(server["command"])
+    server_entry = (
+        server_executable.parent.resolve(strict=True) / server_executable.name
+    )
+    server_identity = server_executable.resolve(strict=True)
+    writable_paths = tuple(
+        Path(path)
+        for path, access in filesystem.items()
+        if path != ":minimal" and access == "write"
+    )
+    if any(
+        server_executable == root
+        or server_executable.is_relative_to(root)
+        or server_entry == root
+        or server_entry.is_relative_to(root)
+        or server_identity == root
+        or server_identity.is_relative_to(root)
+        for root in writable_paths
+    ):
+        invalid()
+    environment = server.get("env")
+    if (
+        not isinstance(environment, dict)
+        or set(environment)
+        != {"HERDR_FLOW_ROLE", "HERDR_FLOW_SOURCE_ROOTS"}
+        or environment.get("HERDR_FLOW_ROLE") != role
+        or not isinstance(environment.get("HERDR_FLOW_SOURCE_ROOTS"), str)
+    ):
+        invalid()
+    raw_source_roots = environment["HERDR_FLOW_SOURCE_ROOTS"]
+    try:
+        source_roots = json.loads(raw_source_roots)
+    except (json.JSONDecodeError, TypeError):
+        invalid()
+        raise AssertionError("unreachable")
+    if (
+        not isinstance(source_roots, list)
+        or not source_roots
+        or any(not isinstance(path, str) or not path for path in source_roots)
+        or len(set(source_roots)) != len(source_roots)
+        or canonical_json_bytes(source_roots).decode("utf-8") != raw_source_roots
+    ):
+        invalid()
+    expected_source_roots = {
+        path
+        for path, access in filesystem.items()
+        if path != ":minimal" and access == "read"
+    }
+    if set(source_roots) != expected_source_roots:
+        invalid()
+    for source_root in source_roots:
+        path = Path(source_root)
+        if (
+            not path.is_absolute()
+            or str(path) != source_root
+            or path.resolve(strict=False) != path
+            or "\x00" in source_root
+            or "\n" in source_root
+            or "\r" in source_root
+        ):
+            invalid()
+    if not source_authority_is_valid(
+        role=role,
+        source_roots=tuple(Path(path) for path in source_roots),
+        writable_roots=writable_paths,
     ):
         invalid()
     for name, disabled in servers.items():
@@ -689,7 +794,11 @@ class ProviderCertificationRecord:
                     "provider_failure_reason_invalid",
                     "Provider failure reason must be a stable reason code",
                 ) from exc
-        _validate_commands(commands)
+        _validate_commands(
+            commands,
+            provider_executable=key.provider_executable,
+            require_granular_policy=outcome == "passed",
+        )
         if len(set(evidence_digests)) != len(evidence_digests):
             raise ProviderCertificationError(
                 "provider_certification_invalid", "evidence digests must be unique"

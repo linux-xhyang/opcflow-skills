@@ -36,7 +36,7 @@ The first release supports only:
 
 - per-user arm64 macOS;
 - Python 3.11 or 3.12;
-- Herdr Core 0.1.21, protocol generation 1, and the pinned OpenRPC 1.3.2 schema
+- Herdr Core 0.1.22, protocol generation 1, and the pinned OpenRPC 1.3.2 schema
   digest admitted by the release manifest;
 - a local filesystem providing same-volume atomic rename, durable advisory
   locks, symlinks, and POSIX ownership and mode bits.

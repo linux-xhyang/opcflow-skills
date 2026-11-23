@@ -49,7 +49,7 @@ class StrictFakeCoreSchemaTest(unittest.TestCase):
         self,
     ) -> None:
         fixture_path = (
-            Path(__file__).parent / "fixtures" / "herdr-core-0.1.21-events.json"
+            Path(__file__).parent / "fixtures" / "herdr-core-0.1.22-events.json"
         )
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
 
@@ -60,12 +60,12 @@ class StrictFakeCoreSchemaTest(unittest.TestCase):
 
     def test_sanitized_trace_loader_rejects_secret_and_host_path_drift(self) -> None:
         fixture_path = (
-            Path(__file__).parent / "fixtures" / "herdr-core-0.1.21-events.json"
+            Path(__file__).parent / "fixtures" / "herdr-core-0.1.22-events.json"
         )
 
         trace = load_sanitized_core_trace(fixture_path)
 
-        self.assertEqual(trace.core_version, "0.1.21")
+        self.assertEqual(trace.core_version, "0.1.22")
         self.assertEqual(trace.protocol_generation, 1)
         self.assertEqual(len(trace.notifications), 2)
         self.assertTrue(trace.trace_digest.startswith("sha256:"))

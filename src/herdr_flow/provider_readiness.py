@@ -220,6 +220,8 @@ class TraeReadinessProbe:
             writable_roots=(attempt,),
         )
         repository_policy = TraeExecutionPolicy(
+            role=current_policy.role,
+            source_roots=current_policy.source_roots,
             permission_profile=current_policy.permission_profile,
             working_directory=repository,
             filesystem=(

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
+import os
 from pathlib import Path
 import signal
+import sys
 import tempfile
 import unittest
 
 from herdr_flow.canonical import JsonValue
 from herdr_flow.control import consume_control
 from herdr_flow.identities import ExitCode
+from herdr_flow.herdr_protocol import PINNED_CORE_VERSION, PINNED_SCHEMA_SHA256
 from herdr_flow.providers import (
     ProviderCertificationKey,
     ProviderCertificationRecord,
@@ -27,6 +31,32 @@ from herdr_flow.runtime import (
 from herdr_flow.recovery import RunRecovery
 
 
+def _granular_provider_command(executable: Path) -> tuple[str, ...]:
+    mcp_command = str(Path(os.path.abspath(sys.executable)))
+    source_roots = json.dumps(["/private/tmp/source"], separators=(",", ":"))
+    return (
+        str(executable.resolve()),
+        "-c",
+        'default_permissions="herdr-flow-analyzer"',
+        "-c",
+        (
+            'permissions.herdr-flow-analyzer.filesystem={'
+            '":minimal"="read","/private/tmp/attempt"="write",'
+            '"/private/tmp/source"="read"}'
+        ),
+        "-c",
+        (
+            'mcp_servers.herdr_flow_builtin={'
+            f"command={json.dumps(mcp_command)},"
+            'args=["-m","herdr_flow.provider_tools"],'
+            'default_tools_approval_mode="approve",env={'
+            '"HERDR_FLOW_ROLE"="analyzer",'
+            f'"HERDR_FLOW_SOURCE_ROOTS"={json.dumps(source_roots)}'
+            "},enabled=true}"
+        ),
+    )
+
+
 def _provider_certification(
     root: Path,
     *,
@@ -36,10 +66,10 @@ def _provider_certification(
     executable.write_bytes(b"scripted provider\n")
     executable.chmod(0o700)
     key = ProviderCertificationKey.create(
-        core_executable_identity="hc@0.1.22",
-        core_version="0.1.22",
+        core_executable_identity=f"hc@{PINNED_CORE_VERSION}",
+        core_version=PINNED_CORE_VERSION,
         protocol_generation=1,
-        core_schema_digest="sha256:" + "1" * 64,
+        core_schema_digest="sha256:" + PINNED_SCHEMA_SHA256,
         provider="traex",
         provider_executable=executable.resolve(),
         provider_binary_digest="sha256:" + "2" * 64,
@@ -82,7 +112,7 @@ def _provider_certification(
         case_catalog_version="acceptance-cases@175",
         artifact_schema_version="herdr-flow.artifacts@1",
         policy_version="herdr-flow.provider-policy@1",
-        commands=((str(executable.resolve()), "--no-daemon"),),
+        commands=(_granular_provider_command(executable),),
         host_facts={"hostname_digest": "sha256:" + "9" * 64},
         evidence_digests=("sha256:" + "a" * 64,),
         setup_facts={"synthetic_repository": True},

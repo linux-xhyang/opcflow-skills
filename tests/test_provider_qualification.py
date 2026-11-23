@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -25,6 +26,7 @@ from herdr_flow.herdr_adapter import (
     TerminalFacts,
     TerminalWait,
 )
+from herdr_flow.herdr_protocol import PINNED_CORE_VERSION, PINNED_SCHEMA_SHA256
 from herdr_flow.provider_live_qualification import (
     QualificationWorkspaceError,
     QualificationWorkspaceLease,
@@ -46,6 +48,32 @@ from herdr_flow.providers import (
     ProviderCertificationStore,
     ProviderProbeEvidence,
 )
+
+
+def _granular_provider_command(executable: Path) -> tuple[str, ...]:
+    mcp_command = str(Path(os.path.abspath(sys.executable)))
+    source_roots = json.dumps(["/private/tmp/source"], separators=(",", ":"))
+    return (
+        str(executable.resolve()),
+        "-c",
+        'default_permissions="herdr-flow-analyzer"',
+        "-c",
+        (
+            'permissions.herdr-flow-analyzer.filesystem={'
+            '":minimal"="read","/private/tmp/attempt"="write",'
+            '"/private/tmp/source"="read"}'
+        ),
+        "-c",
+        (
+            'mcp_servers.herdr_flow_builtin={'
+            f"command={json.dumps(mcp_command)},"
+            'args=["-m","herdr_flow.provider_tools"],'
+            'default_tools_approval_mode="approve",env={'
+            '"HERDR_FLOW_ROLE"="analyzer",'
+            f'"HERDR_FLOW_SOURCE_ROOTS"={json.dumps(source_roots)}'
+            "},enabled=true}"
+        ),
+    )
 
 
 class ProviderQualificationRunnerTest(unittest.TestCase):
@@ -101,7 +129,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             request = self.request(root)
             executable = root / "traecli"
             trae_home = root / "trae-home"
@@ -256,7 +284,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             request = self.request(root)
             executable = root / "traecli"
             trae_home = root / "trae-home"
@@ -464,7 +492,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"fixture\n")
             trae_home = root / "trae-home"
@@ -514,7 +542,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
 
     def test_native_trae_profile_bytes_change_local_override_key_digest(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             local_root = root / "herdr-flow"
             trae_home = root / "trae"
             local_root.mkdir()
@@ -555,7 +583,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
 
     def test_workspace_trust_changes_local_override_key_digest(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             local_root = root / "herdr-flow"
             trae_home = root / "trae"
             workspace = root / "qualification-workspace"
@@ -665,7 +693,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
 
     def test_complete_exact_observation_is_recorded_as_pass(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             request = self.request(root)
             store = ProviderCertificationStore(root / "certifications")
             clock = self.clock()
@@ -715,7 +743,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         }
         for name, fields in mutations.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
+                root = Path(directory).resolve()
                 request = self.request(root)
                 observation = self.observation(root)
                 evidence = replace(observation.evidence, **fields)
@@ -758,7 +786,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
 
     def test_exact_capability_tuple_is_required_even_when_evidence_qualifies(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             request = self.request(root)
             observation = self.observation(root)
             evidence = replace(
@@ -782,7 +810,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
     def test_adapter_exception_is_redacted_and_persisted_as_immutable_failure(self) -> None:
         marker = "prompt-and-auth-path-must-not-enter-record"
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             request = self.request(root)
             store = ProviderCertificationStore(root / "certifications")
 
@@ -802,7 +830,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
 
     def test_new_failure_supersedes_prior_pass_through_same_runner(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             request = self.request(root)
             store = ProviderCertificationStore(root / "certifications")
             runner = ProviderQualificationRunner(store, clock=self.clock())
@@ -869,9 +897,9 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         digest = str(Sha256Digest.from_bytes(executable.read_bytes()))
         key = ProviderCertificationKey.create(
             core_executable_identity="hc:/isolated",
-            core_version="0.1.21",
+            core_version=PINNED_CORE_VERSION,
             protocol_generation=1,
-            core_schema_digest="sha256:" + "1" * 64,
+            core_schema_digest="sha256:" + PINNED_SCHEMA_SHA256,
             provider="traex",
             provider_executable=executable,
             provider_binary_digest=digest,
@@ -889,7 +917,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return ProviderQualificationRequest(
             key=key,
             expected_capabilities=("read_source",),
-            case_catalog_version="acceptance-cases@277",
+            case_catalog_version="acceptance-cases@280",
             artifact_schema_version="herdr-flow.artifacts@1",
             policy_version="herdr-flow.provider-policy@1",
         )
@@ -917,7 +945,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         )
         return ProviderProbeObservation(
             evidence=evidence,
-            commands=((str(executable), "--no-daemon"),),
+            commands=(_granular_provider_command(executable),),
             host_facts={"platform": "darwin-arm64"},
             evidence_digests=("sha256:" + "8" * 64,),
             setup_facts={"synthetic_repository": True},

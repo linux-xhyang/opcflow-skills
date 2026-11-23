@@ -1,8 +1,8 @@
 {
-  "core_version": "0.1.21",
+  "core_version": "0.1.22",
   "protocol_generation": 1,
   "sanitized": true,
-  "schema_sha256": "b26260b211a0839a78fb6a5107a682e2ada3f418d4f678e05291e02c57bb1256",
+  "schema_sha256": "52f03b8cf1021043b9a962b3fb891dfc06b1806754ff49ef81d4ef62afdbe6bb",
   "source": "isolated-live-core-t3",
   "notifications": [
     {

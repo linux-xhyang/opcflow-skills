@@ -12,7 +12,9 @@ import tempfile
 import textwrap
 import tomllib
 import unittest
+from unittest.mock import patch
 
+from herdr_flow import agent_launcher as agent_launcher_module
 from herdr_flow.agent_launcher import (
     LaunchContext,
     ProviderLaunchProfile,
@@ -23,6 +25,7 @@ from herdr_flow.agent_launcher import (
     TraeExecutionPolicy,
 )
 from herdr_flow.digests import Sha256Digest
+from herdr_flow.herdr_protocol import PINNED_CORE_VERSION, PINNED_SCHEMA_SHA256
 from herdr_flow.providers import (
     ProviderCertificationKey,
     ProviderCertificationRecord,
@@ -316,7 +319,15 @@ class ProviderLauncherTest(unittest.TestCase):
                     "mcp_servers.herdr_flow_builtin={"
                     + f'command={json.dumps(os.path.abspath(sys.executable))},'
                     + 'args=["-m","herdr_flow.provider_tools"],'
-                    + 'default_tools_approval_mode="approve",enabled=true}',
+                    + 'default_tools_approval_mode="approve",env={'
+                    + '"HERDR_FLOW_ROLE"="analyzer",'
+                    + '"HERDR_FLOW_SOURCE_ROOTS"='
+                    + json.dumps(
+                        json.dumps(
+                            [str(workspace.resolve())], separators=(",", ":")
+                        )
+                    )
+                    + '},enabled=true}',
                     "--ask-for-approval",
                     "never",
                     "--cd",
@@ -437,7 +448,180 @@ class ProviderLauncherTest(unittest.TestCase):
                 servers["herdr_flow_builtin"]["args"],
                 ["-m", "herdr_flow.provider_tools"],
             )
+            self.assertEqual(
+                servers["herdr_flow_builtin"]["env"],
+                {
+                    "HERDR_FLOW_ROLE": "analyzer",
+                    "HERDR_FLOW_SOURCE_ROOTS": json.dumps(
+                        [str(source.resolve())], separators=(",", ":")
+                    ),
+                },
+            )
             self.assertNotIn("secret", repr(argv))
+
+    def test_trae_builtin_mcp_receives_exact_policy_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="reviewer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=(),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            policy = TraeExecutionPolicy.for_paths(
+                role="reviewer",
+                working_directory=attempt,
+                source_roots=(source,),
+                writable_roots=(attempt,),
+            )
+
+            argv = ProviderLauncher.build_trae_argv(
+                profile,
+                working_directory=attempt.resolve(),
+                writable_roots=(attempt.resolve(),),
+                execution_policy=policy,
+            )
+
+            override = next(
+                argv[index + 1]
+                for index, value in enumerate(argv[:-1])
+                if value == "-c"
+                and argv[index + 1].startswith(
+                    "mcp_servers.herdr_flow_builtin="
+                )
+            )
+            server = tomllib.loads(override)["mcp_servers"]["herdr_flow_builtin"]
+            self.assertEqual(
+                server["env"],
+                {
+                    "HERDR_FLOW_ROLE": "reviewer",
+                    "HERDR_FLOW_SOURCE_ROOTS": json.dumps(
+                        [str(source.resolve())], separators=(",", ":")
+                    ),
+                },
+            )
+
+    def test_trae_execution_policy_rejects_source_writable_overlap(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            attempt = root / "attempt"
+            source = root / "source"
+            owned_source = source / "owned.txt"
+            attempt.mkdir()
+            source.mkdir()
+            owned_source.write_text("owned\n", encoding="utf-8")
+
+            with self.assertRaises(ProviderLaunchError) as raised:
+                TraeExecutionPolicy.for_paths(
+                    role="developer",
+                    working_directory=attempt,
+                    source_roots=(attempt,),
+                    writable_roots=(attempt,),
+                )
+
+            self.assertEqual(
+                raised.exception.reason_code,
+                "provider_capability_forbidden",
+            )
+
+            with self.assertRaises(ProviderLaunchError) as nested:
+                TraeExecutionPolicy.for_paths(
+                    role="analyzer",
+                    working_directory=attempt,
+                    source_roots=(source,),
+                    writable_roots=(attempt, owned_source),
+                )
+
+            self.assertEqual(
+                nested.exception.reason_code,
+                "provider_capability_forbidden",
+            )
+
+    def test_trae_argv_rejects_writable_roots_that_differ_from_policy(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "traecli"
+            executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+            executable.chmod(0o700)
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="analyzer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=(),
+                disallowed_tools=("Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            policy = TraeExecutionPolicy(
+                role="analyzer",
+                source_roots=(source.resolve(),),
+                permission_profile="herdr-flow-analyzer",
+                working_directory=attempt.resolve(),
+                filesystem=(
+                    (":minimal", "read"),
+                    (str(source.resolve()), "read"),
+                    (str(attempt.resolve()), "write"),
+                    (str(Path(sys.executable).resolve().parent), "write"),
+                ),
+            )
+
+            with self.assertRaises(ProviderLaunchError) as raised:
+                ProviderLauncher.build_trae_argv(
+                    profile,
+                    working_directory=attempt.resolve(),
+                    writable_roots=(attempt.resolve(),),
+                    execution_policy=policy,
+                )
+
+            self.assertEqual(raised.exception.reason_code, "launch_context_invalid")
+
+            mismatched_source_policy = replace(
+                policy,
+                source_roots=((root / "outside").resolve(),),
+                filesystem=(
+                    (":minimal", "read"),
+                    (str(source.resolve()), "read"),
+                    (str(attempt.resolve()), "write"),
+                ),
+            )
+            with self.assertRaises(ProviderLaunchError) as source_mismatch:
+                ProviderLauncher.build_trae_argv(
+                    profile,
+                    working_directory=attempt.resolve(),
+                    writable_roots=(attempt.resolve(),),
+                    execution_policy=mismatched_source_policy,
+                )
+
+            self.assertEqual(
+                source_mismatch.exception.reason_code,
+                "launch_context_invalid",
+            )
 
     def test_prepare_requires_exact_context_record_and_current_binary(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -884,6 +1068,20 @@ class ProviderLauncherTest(unittest.TestCase):
     def test_preflight_binary_replacement_fails_before_exec_plan_is_returned(
         self,
     ) -> None:
+        baseline_launcher_digest = agent_launcher_module._launcher_digest()
+        read_bytes = Path.read_bytes
+
+        def changed_role_policy(path: Path) -> bytes:
+            content = read_bytes(path)
+            if path.name == "provider_roles.py":
+                return content + b"\n# simulated role-policy drift\n"
+            return content
+
+        with patch.object(Path, "read_bytes", changed_role_policy):
+            changed_launcher_digest = agent_launcher_module._launcher_digest()
+
+        self.assertNotEqual(baseline_launcher_digest, changed_launcher_digest)
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             executable = root / "traecli"
@@ -1688,12 +1886,38 @@ def captured_runtime_facts(executable: Path) -> ProviderRuntimeFacts:
     if not template.exists():
         template.write_text("provider-neutral role template\n", encoding="utf-8")
     return ProviderRuntimeFacts.capture(
-        core_executable_identity="hc@0.1.21",
-        core_version="0.1.21",
+        core_executable_identity=f"hc@{PINNED_CORE_VERSION}",
+        core_version=PINNED_CORE_VERSION,
         protocol_generation=1,
-        core_schema_digest="sha256:" + "1" * 64,
+        core_schema_digest="sha256:" + PINNED_SCHEMA_SHA256,
         template_path=template,
         local_override_digest="sha256:" + "6" * 64,
+    )
+
+
+def granular_provider_command(executable: Path) -> tuple[str, ...]:
+    mcp_command = str(Path(os.path.abspath(sys.executable)))
+    source_roots = json.dumps(["/private/tmp/source"], separators=(",", ":"))
+    return (
+        str(executable.resolve()),
+        "-c",
+        'default_permissions="herdr-flow-analyzer"',
+        "-c",
+        (
+            'permissions.herdr-flow-analyzer.filesystem={'
+            '":minimal"="read","/private/tmp/attempt"="write",'
+            '"/private/tmp/source"="read"}'
+        ),
+        "-c",
+        (
+            'mcp_servers.herdr_flow_builtin={'
+            f"command={json.dumps(mcp_command)},"
+            'args=["-m","herdr_flow.provider_tools"],'
+            'default_tools_approval_mode="approve",env={'
+            '"HERDR_FLOW_ROLE"="analyzer",'
+            f'"HERDR_FLOW_SOURCE_ROOTS"={json.dumps(source_roots)}'
+            "},enabled=true}"
+        ),
     )
 
 
@@ -1728,7 +1952,7 @@ def certification_record(
         case_catalog_version="acceptance-cases@161",
         artifact_schema_version="herdr-flow.artifacts@1",
         policy_version="herdr-flow.provider-policy@1",
-        commands=((str(key.provider_executable), "--no-daemon"),),
+        commands=(granular_provider_command(key.provider_executable),),
         host_facts={"hostname_digest": "sha256:" + "a" * 64},
         evidence_digests=("sha256:" + "8" * 64,),
         setup_facts={"synthetic_repository": True},

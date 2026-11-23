@@ -202,14 +202,20 @@ class WheelInstallationTest(unittest.TestCase):
                         env=env,
                     )
                     server = json.loads(launch.stdout)
+                    self.assertEqual(
+                        server["env"],
+                        {
+                            "HERDR_FLOW_ROLE": "analyzer",
+                            "HERDR_FLOW_SOURCE_ROOTS": json.dumps(
+                                [str(source.resolve())], separators=(",", ":")
+                            ),
+                        },
+                    )
                     server_environment = {
                         "HOME": env["HOME"],
                         "PATH": env["PATH"],
                         "TRAE_HOME": str(isolated_root / "trae-home"),
-                        "HERDR_FLOW_ROLE": "analyzer",
-                        "HERDR_FLOW_SOURCE_ROOTS": json.dumps(
-                            [str(source.resolve())]
-                        ),
+                        **server["env"],
                     }
                     initialized = subprocess.run(
                         [server["command"], *server["args"]],

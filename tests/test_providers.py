@@ -2,12 +2,20 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import stat
+import sys
 import tempfile
 import unittest
 
 from herdr_flow.digests import Sha256Digest
+from herdr_flow.herdr_protocol import PINNED_CORE_VERSION, PINNED_SCHEMA_SHA256
+from herdr_flow.agent_launcher import (
+    ProviderLaunchProfile,
+    ProviderLauncher,
+    TraeExecutionPolicy,
+)
 from herdr_flow.providers import (
     ProviderCertificationError,
     ProviderCertificationKey,
@@ -17,10 +25,36 @@ from herdr_flow.providers import (
 )
 
 
+def _granular_provider_command(executable: Path) -> tuple[str, ...]:
+    mcp_command = str(Path(sys.executable).absolute())
+    source_roots = json.dumps(["/private/tmp/source"], separators=(",", ":"))
+    return (
+        str(executable.resolve()),
+        "-c",
+        'default_permissions="herdr-flow-analyzer"',
+        "-c",
+        (
+            'permissions.herdr-flow-analyzer.filesystem={'
+            '":minimal"="read","/private/tmp/attempt"="write",'
+            '"/private/tmp/source"="read"}'
+        ),
+        "-c",
+        (
+            'mcp_servers.herdr_flow_builtin={'
+            f"command={json.dumps(mcp_command)},"
+            'args=["-m","herdr_flow.provider_tools"],'
+            'default_tools_approval_mode="approve",env={'
+            '"HERDR_FLOW_ROLE"="analyzer",'
+            f'"HERDR_FLOW_SOURCE_ROOTS"={json.dumps(source_roots)}'
+            "},enabled=true}"
+        ),
+    )
+
+
 class ProviderCertificationStoreTest(unittest.TestCase):
     def test_exact_current_pass_is_selected_from_immutable_history(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"scripted provider\n")
             key = self.key(executable)
@@ -36,7 +70,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                 case_catalog_version="acceptance-cases@161",
                 artifact_schema_version="herdr-flow.artifacts@1",
                 policy_version="herdr-flow.provider-policy@1",
-                commands=((str(executable), "--no-daemon"),),
+                commands=(_granular_provider_command(executable),),
                 host_facts={"hostname_digest": "sha256:" + "a" * 64},
                 evidence_digests=("sha256:" + "8" * 64,),
                 setup_facts={"synthetic_repository": True},
@@ -69,7 +103,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
         )
         for boundary in boundaries:
             with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
+                root = Path(directory).resolve()
                 executable = root / "traecli"
                 executable.write_bytes(b"scripted provider\n")
                 key = self.key(executable)
@@ -84,7 +118,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                     case_catalog_version="acceptance-cases@196",
                     artifact_schema_version="herdr-flow.artifacts@1",
                     policy_version="herdr-flow.provider-policy@1",
-                    commands=((str(executable), "--no-daemon"),),
+                    commands=(_granular_provider_command(executable),),
                     host_facts={"hostname_digest": "sha256:" + "a" * 64},
                     evidence_digests=("sha256:" + "8" * 64,),
                     setup_facts={"synthetic_repository": True},
@@ -135,7 +169,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
 
     def test_newer_failure_supersedes_pass_and_doctor_is_redacted(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli-secret-location"
             executable.write_bytes(b"scripted provider\n")
             key = self.key(executable)
@@ -147,7 +181,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                 "case_catalog_version": "acceptance-cases@161",
                 "artifact_schema_version": "herdr-flow.artifacts@1",
                 "policy_version": "herdr-flow.provider-policy@1",
-                "commands": ((str(executable), "--no-daemon"),),
+                "commands": (_granular_provider_command(executable),),
                 "host_facts": {"hostname": "private-hostname"},
                 "evidence_digests": ("sha256:" + "8" * 64,),
                 "setup_facts": {"synthetic_repository": True},
@@ -200,7 +234,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
 
     def test_every_key_field_invalidates_without_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"scripted provider\n")
             base = self.key(executable)
@@ -217,7 +251,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                     case_catalog_version="acceptance-cases@161",
                     artifact_schema_version="herdr-flow.artifacts@1",
                     policy_version="herdr-flow.provider-policy@1",
-                    commands=((str(executable), "--no-daemon"),),
+                    commands=(_granular_provider_command(executable),),
                     host_facts={"hostname_digest": "sha256:" + "a" * 64},
                     evidence_digests=("sha256:" + "8" * 64,),
                     setup_facts={"synthetic_repository": True},
@@ -229,8 +263,8 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                 )
             )
             mutations: dict[str, object] = {
-                "core_executable_identity": "hc@0.1.22",
-                "core_version": "0.1.22",
+                "core_executable_identity": "hc@0.1.23",
+                "core_version": "0.1.23",
                 "protocol_generation": 2,
                 "core_schema_digest": "sha256:" + "a" * 64,
                 "provider": "traex-other",
@@ -269,7 +303,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
 
     def test_record_rejects_secret_material_and_retains_operational_facts(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"scripted provider\n")
             key = self.key(executable)
@@ -284,7 +318,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                 "case_catalog_version": "acceptance-cases@161",
                 "artifact_schema_version": "herdr-flow.artifacts@1",
                 "policy_version": "herdr-flow.provider-policy@1",
-                "commands": ((str(executable), "--no-daemon"),),
+                "commands": (_granular_provider_command(executable),),
                 "host_facts": {"hostname_digest": "sha256:" + "a" * 64},
                 "evidence_digests": ("sha256:" + "8" * 64,),
                 "setup_facts": {"synthetic_repository": True},
@@ -350,35 +384,40 @@ class ProviderCertificationStoreTest(unittest.TestCase):
 
     def test_record_accepts_generated_granular_permission_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"scripted provider\n")
+            source = root / "source"
+            attempt = root / "attempt"
+            source.mkdir()
+            attempt.mkdir()
             ended = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc)
-            command = (
-                str(executable),
-                "--no-daemon",
-                "-c",
-                'default_permissions="herdr-flow-analyzer"',
-                "-c",
-                (
-                    'permissions.herdr-flow-analyzer.filesystem={'
-                    '":minimal"="read","/private/tmp/attempt"="write"}'
-                ),
-                "-c",
-                (
-                    'mcp_servers.herdr_flow_builtin={'
-                    'command="/usr/bin/python3",'
-                    'args=["-m","herdr_flow.provider_tools"],'
-                    'default_tools_approval_mode="approve",enabled=true}'
-                ),
-                "-c",
-                "mcp_servers.gpu_snapshot.enabled=false",
-                "--ask-for-approval",
-                "never",
-                "--cd",
-                "/private/tmp/attempt",
-                "--disallowed-tool",
-                "Bash",
+            profile = ProviderLaunchProfile(
+                provider="traex",
+                executable=executable,
+                model="GPT-5.6-Sol",
+                launch_profile="embedded-herdr",
+                permission_profile="analyzer-read-only",
+                sandbox="workspace-write",
+                permission_mode="default",
+                approval_policy="never",
+                allowed_tools=(),
+                disallowed_tools=("Bash", "Write", "Edit", "Agent", "Task"),
+                credential_environment=(),
+                automatic_eligible=True,
+            )
+            policy = TraeExecutionPolicy.for_paths(
+                role="analyzer",
+                working_directory=attempt,
+                source_roots=(source,),
+                writable_roots=(attempt,),
+            )
+            command = ProviderLauncher.build_trae_argv(
+                profile,
+                working_directory=attempt.resolve(),
+                writable_roots=(attempt.resolve(),),
+                execution_policy=policy,
+                disabled_mcp_servers=("gpu_snapshot",),
             )
 
             record = ProviderCertificationRecord.create(
@@ -408,7 +447,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"scripted provider\n")
             ended = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc)
@@ -435,7 +474,14 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                 },
                 "failure_evidence": (),
             }
+            mcp_command = str(Path(sys.executable).absolute())
+            mcp_write_root = str(Path(mcp_command).parent.resolve())
+            valid_granular_prefix = _granular_provider_command(executable)[:5]
             invalid_commands = (
+                (str(executable), "--no-daemon"),
+                (str(root) + "/./traecli", "--no-daemon"),
+                (str(root) + "//traecli", "--no-daemon"),
+                (str(root / "nested" / ".." / "traecli"), "--no-daemon"),
                 (str(executable), "-c", "network_access=true"),
                 (
                     str(executable),
@@ -454,6 +500,228 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                     "-c",
                     "permissions.herdr-flow-analyzer.filesystem=true",
                 ),
+                (
+                    *valid_granular_prefix,
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",enabled=true}'
+                    ),
+                ),
+                (
+                    *valid_granular_prefix,
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="reviewer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source\\\"]"},enabled=true}'
+                    ),
+                ),
+                (
+                    *valid_granular_prefix,
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source\\\"]",'
+                        '"HERDR_FLOW_ARTIFACT_TARGET"="/private/tmp/artifact"},'
+                        'enabled=true}'
+                    ),
+                ),
+                (
+                    *valid_granular_prefix,
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/outside\\\"]"},enabled=true}'
+                    ),
+                ),
+                (
+                    str(executable),
+                    "-c",
+                    'default_permissions="herdr-flow-admin"',
+                    "-c",
+                    (
+                        'permissions.herdr-flow-admin.filesystem={'
+                        '":minimal"="read","/private/tmp/attempt"="write",'
+                        '"/private/tmp/source"="read"}'
+                    ),
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="admin",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source\\\"]"},enabled=true}'
+                    ),
+                ),
+                (
+                    str(executable),
+                    "-c",
+                    'default_permissions="herdr-flow-analyzer"',
+                    "-c",
+                    (
+                        'permissions.herdr-flow-analyzer.filesystem={'
+                        '":minimal"="read","/private/tmp/attempt"="write",'
+                        '"/private/tmp/source/../outside"="read"}'
+                    ),
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source/../outside\\\"]"},'
+                        'enabled=true}'
+                    ),
+                ),
+                (
+                    *valid_granular_prefix,
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/attempt\\\"]"},enabled=true}'
+                    ),
+                ),
+                (
+                    str(executable),
+                    "-c",
+                    'default_permissions="herdr-flow-analyzer"',
+                    "-c",
+                    (
+                        'permissions.herdr-flow-analyzer.filesystem={'
+                        '":minimal"="read","/private/tmp/attempt"="write",'
+                        '"/private/tmp/source"="read",'
+                        '"/private/tmp/source-two"="read"}'
+                    ),
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source\\\"]"},enabled=true}'
+                    ),
+                ),
+                (
+                    str(root / "other-traecli"),
+                    *valid_granular_prefix[1:],
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source\\\"]"},enabled=true}'
+                    ),
+                ),
+                (
+                    *valid_granular_prefix,
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        'command="/usr/bin/false",'
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source\\\"]"},enabled=true}'
+                    ),
+                ),
+                (
+                    str(executable),
+                    "-c",
+                    'default_permissions="herdr-flow-analyzer"',
+                    "-c",
+                    (
+                        'permissions.herdr-flow-analyzer.filesystem={'
+                        '":minimal"="read",'
+                        '"/private/tmp/x/../attempt"="write",'
+                        '"/private/tmp/source"="read"}'
+                    ),
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source\\\"]"},enabled=true}'
+                    ),
+                ),
+                (
+                    str(executable),
+                    "-c",
+                    'default_permissions="herdr-flow-analyzer"',
+                    "-c",
+                    (
+                        'permissions.herdr-flow-analyzer.filesystem={'
+                        '":minimal"="read",'
+                        f"{json.dumps(mcp_write_root)}=\"write\","
+                        '"/private/tmp/source"="read"}'
+                    ),
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source\\\"]"},enabled=true}'
+                    ),
+                ),
+                (
+                    str(executable),
+                    "-c",
+                    'default_permissions="herdr-flow-analyzer"',
+                    "-c",
+                    (
+                        'permissions.herdr-flow-analyzer.filesystem={'
+                        '":minimal"="read",'
+                        '"/private/tmp/source/owned"="write",'
+                        '"/private/tmp/source"="read"}'
+                    ),
+                    "-c",
+                    (
+                        'mcp_servers.herdr_flow_builtin={'
+                        f"command={json.dumps(mcp_command)},"
+                        'args=["-m","herdr_flow.provider_tools"],'
+                        'default_tools_approval_mode="approve",env={'
+                        '"HERDR_FLOW_ROLE"="analyzer",'
+                        '"HERDR_FLOW_SOURCE_ROOTS"='
+                        '"[\\\"/private/tmp/source\\\"]"},enabled=true}'
+                    ),
+                ),
             )
 
             for command in invalid_commands:
@@ -469,7 +737,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
 
     def test_incomplete_probe_or_nonzero_exit_cannot_be_recorded_as_pass(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"scripted provider\n")
             key = self.key(executable)
@@ -500,7 +768,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                             case_catalog_version="acceptance-cases@161",
                             artifact_schema_version="herdr-flow.artifacts@1",
                             policy_version="herdr-flow.provider-policy@1",
-                            commands=((str(executable), "--no-daemon"),),
+                            commands=(_granular_provider_command(executable),),
                             host_facts={"hostname_digest": "sha256:" + "a" * 64},
                             evidence_digests=("sha256:" + "8" * 64,),
                             setup_facts={"synthetic_repository": True},
@@ -516,7 +784,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
 
     def test_tampered_immutable_record_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"scripted provider\n")
             key = self.key(executable)
@@ -531,7 +799,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                 case_catalog_version="acceptance-cases@161",
                 artifact_schema_version="herdr-flow.artifacts@1",
                 policy_version="herdr-flow.provider-policy@1",
-                commands=((str(executable), "--no-daemon"),),
+                commands=(_granular_provider_command(executable),),
                 host_facts={"hostname_digest": "sha256:" + "a" * 64},
                 evidence_digests=("sha256:" + "8" * 64,),
                 setup_facts={"synthetic_repository": True},
@@ -555,7 +823,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
 
     def test_store_rejects_symlink_roots_and_insecure_record_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"scripted provider\n")
             key = self.key(executable)
@@ -570,7 +838,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                 case_catalog_version="acceptance-cases@161",
                 artifact_schema_version="herdr-flow.artifacts@1",
                 policy_version="herdr-flow.provider-policy@1",
-                commands=((str(executable), "--no-daemon"),),
+                commands=(_granular_provider_command(executable),),
                 host_facts={"hostname_digest": "sha256:" + "a" * 64},
                 evidence_digests=("sha256:" + "8" * 64,),
                 setup_facts={"synthetic_repository": True},
@@ -603,7 +871,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
 
     def test_malformed_probe_types_and_reordered_turns_never_qualify(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             executable = root / "traecli"
             executable.write_bytes(b"scripted provider\n")
             key = self.key(executable)
@@ -634,7 +902,7 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                             case_catalog_version="acceptance-cases@161",
                             artifact_schema_version="herdr-flow.artifacts@1",
                             policy_version="herdr-flow.provider-policy@1",
-                            commands=((str(executable), "--no-daemon"),),
+                            commands=(_granular_provider_command(executable),),
                             host_facts={"hostname_digest": "sha256:" + "a" * 64},
                             evidence_digests=("sha256:" + "8" * 64,),
                             setup_facts={"synthetic_repository": True},
@@ -651,10 +919,10 @@ class ProviderCertificationStoreTest(unittest.TestCase):
     @staticmethod
     def key(executable: Path, **changes: object) -> ProviderCertificationKey:
         values: dict[str, object] = {
-            "core_executable_identity": "hc@0.1.21",
-            "core_version": "0.1.21",
+            "core_executable_identity": f"hc@{PINNED_CORE_VERSION}",
+            "core_version": PINNED_CORE_VERSION,
             "protocol_generation": 1,
-            "core_schema_digest": "sha256:" + "1" * 64,
+            "core_schema_digest": "sha256:" + PINNED_SCHEMA_SHA256,
             "provider": "traex",
             "provider_executable": executable,
             "provider_binary_digest": str(

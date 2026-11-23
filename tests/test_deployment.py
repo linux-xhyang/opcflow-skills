@@ -930,6 +930,16 @@ class OfflineReleaseBuilderTest(unittest.TestCase):
             self.assertEqual(payload["build_digest"], plan.release_digest)
             self.assertEqual(payload["release_kind"], "development")
             self.assertEqual(payload["source_revision"], "a" * 40)
+            self.assertEqual(
+                payload["core_compatibility"],
+                [
+                    {
+                        "version": "0.1.22",
+                        "protocol_generation": 1,
+                        "schema_sha256": "52f03b8cf1021043b9a962b3fb891dfc06b1806754ff49ef81d4ef62afdbe6bb",
+                    }
+                ],
+            )
             self.assertTrue((relocated / "config" / "herdr-flow" / "providers.yaml").is_file())
 
 

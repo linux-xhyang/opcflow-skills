@@ -82,9 +82,9 @@ class VersionCommandTest(unittest.TestCase):
                         "config_schema_set_digest": "sha256:" + "3" * 64,
                         "core_compatibility": [
                             {
-                                "version": "0.1.21",
+                                "version": "0.1.22",
                                 "protocol_generation": 1,
-                                "schema_sha256": "b26260b211a0839a78fb6a5107a682e2ada3f418d4f678e05291e02c57bb1256",
+                                "schema_sha256": "52f03b8cf1021043b9a962b3fb891dfc06b1806754ff49ef81d4ef62afdbe6bb",
                             }
                         ],
                         "dependency_lock_digest": "sha256:" + "4" * 64,
