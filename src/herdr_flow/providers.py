@@ -301,17 +301,27 @@ def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
         or "\x00" in server["command"]
         or "\n" in server["command"]
         or not Path(server["command"]).is_absolute()
-        or server["command"] != str(Path(os.path.abspath(sys.executable)))
         or server.get("args") != ["-m", "herdr_flow.provider_tools"]
         or server.get("default_tools_approval_mode") != "approve"
         or server.get("enabled") is not True
     ):
         invalid()
     server_executable = Path(server["command"])
-    server_entry = (
-        server_executable.parent.resolve(strict=True) / server_executable.name
-    )
-    server_identity = server_executable.resolve(strict=True)
+    current_executable = Path(os.path.abspath(sys.executable))
+    try:
+        server_entry = (
+            server_executable.parent.resolve(strict=True) / server_executable.name
+        )
+        server_identity = server_executable.resolve(strict=True)
+        current_entry = (
+            current_executable.parent.resolve(strict=True) / current_executable.name
+        )
+        current_identity = current_executable.resolve(strict=True)
+    except (OSError, RuntimeError):
+        invalid()
+        raise AssertionError("unreachable")
+    if server_identity != current_identity:
+        invalid()
     writable_paths = tuple(
         Path(path)
         for path, access in filesystem.items()
@@ -324,6 +334,10 @@ def _validate_granular_config_overrides(overrides: tuple[str, ...]) -> None:
         or server_entry.is_relative_to(root)
         or server_identity == root
         or server_identity.is_relative_to(root)
+        or current_executable == root
+        or current_executable.is_relative_to(root)
+        or current_entry == root
+        or current_entry.is_relative_to(root)
         for root in writable_paths
     ):
         invalid()

@@ -8,6 +8,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from herdr_flow.digests import Sha256Digest
 from herdr_flow.herdr_protocol import PINNED_CORE_VERSION, PINNED_SCHEMA_SHA256
@@ -385,63 +386,83 @@ class ProviderCertificationStoreTest(unittest.TestCase):
     def test_record_accepts_generated_granular_permission_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            executable = root / "traecli"
-            executable.write_bytes(b"scripted provider\n")
-            source = root / "source"
-            attempt = root / "attempt"
-            source.mkdir()
-            attempt.mkdir()
-            ended = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc)
-            profile = ProviderLaunchProfile(
-                provider="traex",
-                executable=executable,
-                model="GPT-5.6-Sol",
-                launch_profile="embedded-herdr",
-                permission_profile="analyzer-read-only",
-                sandbox="workspace-write",
-                permission_mode="default",
-                approval_policy="never",
-                allowed_tools=(),
-                disallowed_tools=("Bash", "Write", "Edit", "Agent", "Task"),
-                credential_environment=(),
-                automatic_eligible=True,
-            )
-            policy = TraeExecutionPolicy.for_paths(
-                role="analyzer",
-                working_directory=attempt,
-                source_roots=(source,),
-                writable_roots=(attempt,),
-            )
-            command = ProviderLauncher.build_trae_argv(
-                profile,
-                working_directory=attempt.resolve(),
-                writable_roots=(attempt.resolve(),),
-                execution_policy=policy,
-                disabled_mcp_servers=("gpu_snapshot",),
-            )
-
-            record = ProviderCertificationRecord.create(
-                key=self.key(executable),
-                started_at=ended - timedelta(seconds=5),
-                ended_at=ended,
-                outcome="passed",
-                failure_reason=None,
-                evidence=self.passing_evidence(),
-                case_catalog_version="acceptance-cases@264",
-                artifact_schema_version="herdr-flow.artifacts@1",
-                policy_version="herdr-flow.provider-policy@1",
-                commands=(command,),
-                host_facts={"adapter_version": "herdr-flow.trae-live-probe@3"},
-                evidence_digests=("sha256:" + "8" * 64,),
-                setup_facts={"sandbox_conformance": True},
-                lease_facts={"isolated_core_owned": True},
-                external_state_facts={"default_core_touched": False},
-                teardown_facts={"temporary_root_removed": True},
-                verification_facts={"forbidden_operations_rejected": True},
-                failure_evidence=(),
-            )
+            record, command, _ = self.generated_granular_record(root)
 
             self.assertEqual(record.commands, (command,))
+
+    def test_record_accepts_release_interpreter_through_current_symlink(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            record, command, _ = self.generated_granular_record(root)
+            current_interpreter = str(Path(sys.executable).absolute())
+            real_interpreter = str(Path(sys.executable).resolve())
+            recorded_command = tuple(
+                argument.replace(
+                    json.dumps(current_interpreter),
+                    json.dumps(real_interpreter),
+                )
+                for argument in command
+            )
+            record = replace(record, commands=(recorded_command,))
+            current_link = root / "current-python"
+            current_link.symlink_to(real_interpreter)
+
+            with patch(
+                "herdr_flow.providers.sys.executable", str(current_link)
+            ):
+                restored = ProviderCertificationRecord.from_record(
+                    record.to_record()
+                )
+
+            self.assertEqual(restored.commands, (recorded_command,))
+
+    def test_record_rejects_looping_current_interpreter(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            record, _, _ = self.generated_granular_record(root)
+            current_link = root / "current-python"
+            current_link.symlink_to(current_link)
+
+            with patch(
+                "herdr_flow.providers.sys.executable", str(current_link)
+            ), self.assertRaises(ProviderCertificationError) as raised:
+                ProviderCertificationRecord.from_record(record.to_record())
+
+            self.assertEqual(
+                raised.exception.reason_code,
+                "provider_record_command_invalid",
+            )
+
+    def test_record_rejects_current_interpreter_inside_writable_root(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            record, command, attempt = self.generated_granular_record(root)
+            current_interpreter = str(Path(sys.executable).absolute())
+            real_interpreter = str(Path(sys.executable).resolve())
+            recorded_command = tuple(
+                argument.replace(
+                    json.dumps(current_interpreter),
+                    json.dumps(real_interpreter),
+                )
+                for argument in command
+            )
+            record = replace(record, commands=(recorded_command,))
+            current_link = attempt / "current-python"
+            current_link.symlink_to(real_interpreter)
+
+            with patch(
+                "herdr_flow.providers.sys.executable", str(current_link)
+            ), self.assertRaises(ProviderCertificationError) as raised:
+                ProviderCertificationRecord.from_record(record.to_record())
+
+            self.assertEqual(
+                raised.exception.reason_code,
+                "provider_record_command_invalid",
+            )
 
     def test_record_rejects_unrecognized_or_mismatched_granular_overrides(
         self,
@@ -915,6 +936,66 @@ class ProviderCertificationStoreTest(unittest.TestCase):
                             failure_evidence=(),
                         )
                     self.assertEqual(raised.exception.reason_code, "provider_probe_failed")
+
+    def generated_granular_record(
+        self,
+        root: Path,
+    ) -> tuple[ProviderCertificationRecord, tuple[str, ...], Path]:
+        executable = root / "traecli"
+        executable.write_bytes(b"scripted provider\n")
+        source = root / "source"
+        attempt = root / "attempt"
+        source.mkdir()
+        attempt.mkdir()
+        ended = datetime(2026, 11, 20, 1, 0, tzinfo=timezone.utc)
+        profile = ProviderLaunchProfile(
+            provider="traex",
+            executable=executable,
+            model="GPT-5.6-Sol",
+            launch_profile="embedded-herdr",
+            permission_profile="analyzer-read-only",
+            sandbox="workspace-write",
+            permission_mode="default",
+            approval_policy="never",
+            allowed_tools=(),
+            disallowed_tools=("Bash", "Write", "Edit", "Agent", "Task"),
+            credential_environment=(),
+            automatic_eligible=True,
+        )
+        policy = TraeExecutionPolicy.for_paths(
+            role="analyzer",
+            working_directory=attempt,
+            source_roots=(source,),
+            writable_roots=(attempt,),
+        )
+        command = ProviderLauncher.build_trae_argv(
+            profile,
+            working_directory=attempt.resolve(),
+            writable_roots=(attempt.resolve(),),
+            execution_policy=policy,
+            disabled_mcp_servers=("gpu_snapshot",),
+        )
+        record = ProviderCertificationRecord.create(
+            key=self.key(executable),
+            started_at=ended - timedelta(seconds=5),
+            ended_at=ended,
+            outcome="passed",
+            failure_reason=None,
+            evidence=self.passing_evidence(),
+            case_catalog_version="acceptance-cases@264",
+            artifact_schema_version="herdr-flow.artifacts@1",
+            policy_version="herdr-flow.provider-policy@1",
+            commands=(command,),
+            host_facts={"adapter_version": "herdr-flow.trae-live-probe@3"},
+            evidence_digests=("sha256:" + "8" * 64,),
+            setup_facts={"sandbox_conformance": True},
+            lease_facts={"isolated_core_owned": True},
+            external_state_facts={"default_core_touched": False},
+            teardown_facts={"temporary_root_removed": True},
+            verification_facts={"forbidden_operations_rejected": True},
+            failure_evidence=(),
+        )
+        return record, command, attempt
 
     @staticmethod
     def key(executable: Path, **changes: object) -> ProviderCertificationKey:
