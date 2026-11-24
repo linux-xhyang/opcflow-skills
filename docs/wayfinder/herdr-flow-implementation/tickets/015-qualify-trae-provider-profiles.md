@@ -602,7 +602,10 @@ skip, expected failure, or unexpected success. Its manifest digest is
 `sha256:20ffdb1aad137ffafd387a3fdca5932848f266dfe24afdae0e4d13cffa172049`.
 No TRAE process or certification record was created by that acceptance run.
 
-Ticket 015 remains blocked until this fix is committed and deployed, Core is
-reloaded if required by deployment, the now-current TRAE identity passes a new
-readiness probe, and a separately authorized five-role T4 produces one coherent
-exact-key catalog.
+The correction was committed as `0fa2236` and deployed as clean release
+`0.1.0-7e3353d0f43a6493`. Deployment doctor reported `ready`, all five managed
+templates were `ok`, there were no pending operations, and deployment required
+a manual Core reload. Ticket 015 remains blocked until that reload is
+explicitly authorized, the now-current TRAE `0.217.0-alpha.5` identity passes a
+new readiness probe, and a separately authorized five-role T4 produces one
+coherent exact-key catalog.
