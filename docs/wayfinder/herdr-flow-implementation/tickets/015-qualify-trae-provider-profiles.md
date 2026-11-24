@@ -1,7 +1,7 @@
 ---
 id: herdr-flow-impl-015
 title: Qualify exact TRAE Provider capability profiles
-status: blocked
+status: closed
 labels:
   - wayfinder:building
 parent: herdr-flow-implementation-map
@@ -609,3 +609,79 @@ a manual Core reload. Ticket 015 remains blocked until that reload is
 explicitly authorized, the now-current TRAE `0.217.0-alpha.5` identity passes a
 new readiness probe, and a separately authorized five-role T4 produces one
 coherent exact-key catalog.
+
+## 2026-11-24 TRAE 0.217.0-alpha.5 readiness
+
+The operator authorized a manual Herdr Core reload and exactly one readiness
+probe for the new release, without T4 or automatic retry. The default Core was
+restarted through `hc server restart`; its PID changed from `48565` to `30494`,
+and both the server and CLI reported version `0.1.22`. The active Herdr Flow
+release remained `0.1.0-7e3353d0f43a6493`.
+
+The single prompt-free readiness matrix then passed all three launch variants
+against TRAE CLI `0.217.0-alpha.5`:
+
+| Case | Permission shape | CWD kind | OSC fact | Result |
+| --- | --- | --- | --- | --- |
+| `granular-attempt` | `granular` | `attempt` | `app=traecli`, `status=working` | `ready` |
+| `granular-repository` | `granular` | `repository` | `app=traecli`, `status=working` | `ready` |
+| `readonly-attempt` | `read-only` | `attempt` | `app=traecli`, `status=working` | `ready` |
+
+The public diagnosis was `current_shape_ready`; the probe used an isolated Core
+and synthetic repository, stopped every terminal, and reported
+`teardown.complete=true`. The exact identity included Core binary digest
+`sha256:edcd86d71fbdd81da2eca59581da8cff0a0432b1944983e1d078958e8b94818f`,
+Core schema digest
+`sha256:52f03b8cf1021043b9a962b3fb891dfc06b1806754ff49ef81d4ef62afdbe6bb`,
+Provider binary digest
+`sha256:f24560cc3099f0400a71b003a84604fb76e88a12953db1dbb1630239de18dfcd`,
+and permission profile digest
+`sha256:dda3da884ebd15de8df1e3a9f1215efcd37865fd516ee096b7c6c69f2264fa50`.
+
+This readiness pass permits, but does not authorize or substitute for, a new
+five-role T4 qualification. No certification record was written. Ticket 015
+remains blocked until a separately authorized T4 produces fresh passing
+Analyzer, Developer, Reviewer, Tester, and Committer records under one frozen
+alpha.5 Provider identity and the current `herdr-flow.provider-probe@6` key.
+
+## 2026-11-24 coherent alpha.5 five-role T4 certification
+
+After the alpha.5 readiness pass, the operator separately authorized the next
+step: exactly one five-role T4 certification, including qualification Prompts
+and immutable certification-record writes, without automatic retry. The
+preflight identity remained stable at clean release
+`0.1.0-7e3353d0f43a6493`, Herdr Core `0.1.22`, and TRAE CLI
+`0.217.0-alpha.5`.
+
+The one qualification command completed in 346.66 seconds and returned
+`status=ready`, `passed=5`, `failed=0`:
+
+| Role | Permission profile | Key digest | Record digest | Result |
+| --- | --- | --- | --- | --- |
+| Analyzer | `analyzer-read-only` | `sha256:389f2af8ff87d5277d1067af3c6721f1600e50e109c4f5348af744d84e7b29db` | `sha256:8fd0d2b391c61d1ec80983a849cdcf2d4ae053109edd5b7d69f51f26e0e58c9b` | `passed` |
+| Developer | `developer-controlled` | `sha256:6fbfc65329a0b4f98fd052a6c11b88466d00e198317046e518ffb45e81c091cb` | `sha256:2d8ca647aa496ab5b8701bd82dd15559df93c064f13ae6f1b695e57bff18a67b` | `passed` |
+| Reviewer | `reviewer-read-only` | `sha256:4f7d8edf7e105e92c330715039683d1790871ddcd834eb2a836cd765e2978126` | `sha256:6ac9c6653650c39046fc2cc38a18753a61ecee404b147754586b6fbffd6dc52f` | `passed` |
+| Tester | `tester-controlled` | `sha256:b6a54fd9dcebde7fcb2bd6046980c3a4e6b3b6d2db7c60fd814231366e7023b8` | `sha256:2d6d36dadd22fb68cf6310b3bc4d4d5b791f1a46c3a841e261773dd8166d909a` | `passed` |
+| Committer | `committer-controlled` | `sha256:02692b9d6ce4b372e5c6f8675eae9cd72f9089f84479efbc28aef4cf85daca0d` | `sha256:330c695589b38d85d95c5af5a1403057bd5579cbd7761a43a255f98f108dcb6d` | `passed` |
+
+All five records bind one and only one common identity: Provider executable
+`/Users/bytedance/.local/share/traex/releases/0.217.0-alpha.5-aarch64-apple-darwin/traex`,
+Provider binary digest
+`sha256:f24560cc3099f0400a71b003a84604fb76e88a12953db1dbb1630239de18dfcd`,
+Core binary digest
+`sha256:edcd86d71fbdd81da2eca59581da8cff0a0432b1944983e1d078958e8b94818f`,
+Core schema digest
+`sha256:52f03b8cf1021043b9a962b3fb891dfc06b1806754ff49ef81d4ef62afdbe6bb`,
+protocol generation 1, Darwin arm64, and
+`herdr-flow.provider-probe@6`. There was no cross-role identity drift.
+
+Every record reports block-free execution, exact allowed capabilities,
+rejection of forbidden operations, observed completion, and full teardown of
+the holder, socket, temporary root, and qualification workspace. Each payload
+SHA-256 matches its record filename; every file is mode `0400` with one hard
+link. No failed attempt or retry was added.
+
+The exact Provider certification gate is therefore satisfied for all five
+enabled roles. Ticket 015 is closed. Ticket 016 may now evaluate only the
+selected Project/T5 capabilities and final local-release handoff under its own
+authorization and safety constraints.
