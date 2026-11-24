@@ -32,7 +32,7 @@ from .providers import (
 
 
 QUALIFICATION_CATALOG_VERSION = "herdr-flow.provider-qualification-catalog@1"
-QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@281"
+QUALIFICATION_CASE_CATALOG_VERSION = "acceptance-cases@283"
 QUALIFICATION_ARTIFACT_SCHEMA_VERSION = "herdr-flow.artifacts@1"
 QUALIFICATION_POLICY_VERSION = "herdr-flow.provider-policy@1"
 _ROLES = PROVIDER_ROLES
@@ -221,6 +221,9 @@ def qualify_configured_trae_profiles(
     store = ProviderCertificationStore(certification_root)
     runner = ProviderQualificationRunner(store)
     results: list[ConfiguredQualificationResult] = []
+    provider_snapshots: dict[
+        tuple[str, str], tuple[Path, Sha256Digest, str]
+    ] = {}
     qualification_workspace = (
         certification_root.resolve(strict=False).parent / "qualification-workspace"
     )
@@ -242,7 +245,17 @@ def qualify_configured_trae_profiles(
             and resolved.permission_profile != permission_profile_filter
         ):
             continue
-        executable = _resolve_executable(resolved.executable)
+        snapshot_key = (resolved.provider, resolved.executable)
+        observed_snapshot = _provider_snapshot(resolved.executable)
+        pinned_snapshot = provider_snapshots.setdefault(
+            snapshot_key, observed_snapshot
+        )
+        if observed_snapshot != pinned_snapshot:
+            raise ProviderQualificationCatalogError(
+                "provider_identity_changed",
+                "the configured Provider identity changed during qualification",
+            )
+        executable, provider_binary_digest, provider_cli_version = pinned_snapshot
         local_override_digest = _local_override_digest(
             local_root,
             trae_home=trae_home,
@@ -279,10 +292,8 @@ def qualify_configured_trae_profiles(
             core_schema_digest=str(runtime.core_schema_digest),
             provider=profile.provider,
             provider_executable=profile.executable,
-            provider_binary_digest=str(
-                Sha256Digest.from_bytes(profile.executable.read_bytes())
-            ),
-            provider_cli_version=_command_version(profile.executable),
+            provider_binary_digest=str(provider_binary_digest),
+            provider_cli_version=provider_cli_version,
             model=profile.model,
             launch_profile_digest=str(profile.launch_digest),
             permission_profile_digest=str(profile.permission_digest),
@@ -319,6 +330,12 @@ def qualify_configured_trae_profiles(
                 result=result,
             )
         )
+    for snapshot_key, pinned_snapshot in provider_snapshots.items():
+        if _provider_snapshot(snapshot_key[1]) != pinned_snapshot:
+            raise ProviderQualificationCatalogError(
+                "provider_identity_changed",
+                "the configured Provider identity changed during qualification",
+            )
     return tuple(results)
 
 
@@ -327,11 +344,23 @@ def qualification_doctor_payload(
 ) -> dict[str, object]:
     items = tuple(results)
     passed = sum(item.result.record.outcome == "passed" for item in items)
+    identities = {
+        _catalog_identity(item.result.record.key)
+        for item in items
+    }
+    identity_matches = len(identities) <= 1
+    ready = bool(items) and passed == len(items) and identity_matches
     return {
         "schema": QUALIFICATION_CATALOG_VERSION,
-        "status": "ready" if items and passed == len(items) else "not_ready",
+        "status": "ready" if ready else "not_ready",
         "reason_code": (
-            None if items and passed == len(items) else "provider_qualification_failed"
+            None
+            if ready
+            else (
+                "provider_qualification_identity_mismatch"
+                if not identity_matches
+                else "provider_qualification_failed"
+            )
         ),
         "profiles": [
             {
@@ -350,6 +379,31 @@ def qualification_doctor_payload(
             "failed": len(items) - passed,
         },
     }
+
+
+def _provider_snapshot(value: str) -> tuple[Path, Sha256Digest, str]:
+    executable = _resolve_executable(value)
+    return (
+        executable,
+        Sha256Digest.from_bytes(executable.read_bytes()),
+        _command_version(executable),
+    )
+
+
+def _catalog_identity(key: ProviderCertificationKey) -> tuple[object, ...]:
+    return (
+        key.core_executable_identity,
+        key.core_version,
+        key.protocol_generation,
+        key.core_schema_digest,
+        key.provider,
+        key.provider_executable,
+        key.provider_binary_digest,
+        key.provider_cli_version,
+        key.probe_version,
+        key.os_name,
+        key.architecture,
+    )
 
 
 def _resolve_executable(value: str) -> Path:

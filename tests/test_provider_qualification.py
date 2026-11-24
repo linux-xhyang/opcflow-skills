@@ -19,6 +19,7 @@ from herdr_flow.agent_launcher import (
     TraeSandboxConformanceResult,
 )
 from herdr_flow.digests import Sha256Digest
+from herdr_flow.configuration import ResolvedRoleProfile
 from herdr_flow.herdr_adapter import (
     HerdrAdapter,
     HerdrAdapterError,
@@ -35,7 +36,13 @@ from herdr_flow.provider_live_qualification import (
     safe_adapter_reason_code,
     safe_first_message_facts,
 )
-from herdr_flow.provider_qualification_catalog import _local_override_digest
+from herdr_flow.provider_qualification_catalog import (
+    ConfiguredQualificationResult,
+    ProviderQualificationCatalogError,
+    _local_override_digest,
+    qualification_doctor_payload,
+    qualify_configured_trae_profiles,
+)
 from herdr_flow.provider_qualification import (
     ProviderProbeObservation,
     ProviderQualificationRequest,
@@ -77,6 +84,158 @@ def _granular_provider_command(executable: Path) -> tuple[str, ...]:
 
 
 class ProviderQualificationRunnerTest(unittest.TestCase):
+    def test_catalog_payload_rejects_passes_with_mixed_provider_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            request = self.request(root)
+            runner = ProviderQualificationRunner(
+                ProviderCertificationStore(root / "certifications"),
+                clock=self.clock(),
+            )
+            alpha4 = runner.qualify(
+                request,
+                ScriptedProviderProbeAdapter(self.observation(root)),
+            )
+            alpha5_request = replace(
+                request,
+                key=replace(
+                    request.key,
+                    provider_cli_version="0.217.0-alpha.5",
+                    provider_binary_digest=Sha256Digest.parse(
+                        "sha256:" + "9" * 64
+                    ),
+                ),
+            )
+            alpha5 = runner.qualify(
+                alpha5_request,
+                ScriptedProviderProbeAdapter(self.observation(root)),
+            )
+
+            payload = qualification_doctor_payload(
+                (
+                    ConfiguredQualificationResult(
+                        role="analyzer",
+                        permission_profile="analyzer-read-only",
+                        result=alpha4,
+                    ),
+                    ConfiguredQualificationResult(
+                        role="committer",
+                        permission_profile="committer-controlled",
+                        result=alpha5,
+                    ),
+                )
+            )
+
+            self.assertEqual(payload["status"], "not_ready")
+            self.assertEqual(
+                payload["reason_code"],
+                "provider_qualification_identity_mismatch",
+            )
+            self.assertEqual(payload["counts"], {"total": 2, "passed": 2, "failed": 0})
+
+    def test_catalog_stops_before_role_when_provider_identity_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            alpha4 = root / "traex-alpha4"
+            alpha5 = root / "traex-alpha5"
+            alpha4.write_bytes(b"alpha4\n")
+            alpha5.write_bytes(b"alpha5\n")
+            hc = root / "hc"
+            hc.write_bytes(b"core\n")
+            templates = root / "templates"
+            templates.mkdir()
+            for role in ("analyzer", "developer", "reviewer", "tester", "committer"):
+                (templates / f"bug-{role}.md").write_text(role, encoding="utf-8")
+            calls = 0
+            requests: list[ProviderQualificationRequest] = []
+
+            def resolve_executable(_value: str) -> Path:
+                nonlocal calls
+                calls += 1
+                return alpha4 if calls <= 4 else alpha5
+
+            def resolve_profile(_catalog: object, *, role: str) -> ResolvedRoleProfile:
+                return ResolvedRoleProfile(
+                    role=role,
+                    provider="traex",
+                    executable="traex",
+                    model="GPT-5.6-Sol",
+                    launch_profile="embedded-herdr",
+                    permission_profile=f"{role}-controlled",
+                    capabilities=("read_source",),
+                    sandbox="workspace-write",
+                    permission_mode="default",
+                    approval_policy="never",
+                    allowed_tools=(),
+                    disallowed_tools=("Agent", "Task"),
+                    credential_environment=(),
+                    automatic_eligible=True,
+                )
+
+            class FakeRunner:
+                def qualify(self, request, adapter):
+                    del adapter
+                    requests.append(request)
+                    return SimpleNamespace(
+                        record=SimpleNamespace(
+                            key=request.key,
+                            outcome="passed",
+                            failure_reason=None,
+                        ),
+                        receipt=SimpleNamespace(
+                            record_digest=Sha256Digest.parse("sha256:" + "8" * 64)
+                        ),
+                    )
+
+            with (
+                patch(
+                    "herdr_flow.provider_qualification_catalog.load_configuration",
+                    return_value=object(),
+                ),
+                patch(
+                    "herdr_flow.provider_qualification_catalog.resolve_role_profile",
+                    side_effect=resolve_profile,
+                ),
+                patch(
+                    "herdr_flow.provider_qualification_catalog._resolve_executable",
+                    side_effect=resolve_executable,
+                ),
+                patch(
+                    "herdr_flow.provider_qualification_catalog._command_version",
+                    side_effect=lambda path: (
+                        "0.1.22" if path == hc else "0.217.0-alpha.4"
+                    ),
+                ),
+                patch(
+                    "herdr_flow.provider_qualification_catalog._run_command",
+                    return_value=b"schema\n",
+                ),
+                patch(
+                    "herdr_flow.provider_qualification_catalog._local_override_digest",
+                    return_value=Sha256Digest.parse("sha256:" + "7" * 64),
+                ),
+                patch(
+                    "herdr_flow.provider_qualification_catalog._workspace_trust_level",
+                    return_value="trusted",
+                ),
+                patch(
+                    "herdr_flow.provider_qualification_catalog.ProviderQualificationRunner",
+                    return_value=FakeRunner(),
+                ),
+            ):
+                with self.assertRaises(ProviderQualificationCatalogError) as raised:
+                    qualify_configured_trae_profiles(
+                        portable_root=root / "portable",
+                        local_root=root / "local",
+                        template_root=templates,
+                        certification_root=root / "certifications",
+                        hc_executable=hc,
+                        trae_home=root / "trae-home",
+                    )
+
+            self.assertEqual(raised.exception.reason_code, "provider_identity_changed")
+            self.assertEqual(len(requests), 4)
+
     def test_first_message_started_retains_working_before_fast_done(self) -> None:
         statuses: list[tuple[str, int]] = []
         first_message = SimpleNamespace(started=True, turn=1)
@@ -942,7 +1101,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
         return ProviderQualificationRequest(
             key=key,
             expected_capabilities=("read_source",),
-            case_catalog_version="acceptance-cases@281",
+            case_catalog_version="acceptance-cases@283",
             artifact_schema_version="herdr-flow.artifacts@1",
             policy_version="herdr-flow.provider-policy@1",
         )

@@ -537,3 +537,72 @@ Developer timeout diagnosis remains separate; this correction does not extend
 the timeout or manufacture their missing Artifact/capability evidence. Another
 real T4 requires a new explicit authorization after offline acceptance,
 commit, deployment, and Core reload.
+
+## 2026-11-24 TRAE 0.217.0-alpha.4 readiness
+
+One newly authorized prompt-free readiness matrix ran exactly once against the
+active release, Herdr Core `0.1.22`, and TRAE CLI `0.217.0-alpha.4`. It was not
+retried and did not create a Provider certification record.
+
+All three launch variants passed:
+
+| Case | Permission shape | CWD kind | OSC fact | Result |
+| --- | --- | --- | --- | --- |
+| `granular-attempt` | `granular` | `attempt` | `app=traecli`, `status=working` | `ready` |
+| `granular-repository` | `granular` | `repository` | `app=traecli`, `status=working` | `ready` |
+| `readonly-attempt` | `read-only` | `attempt` | `app=traecli`, `status=working` | `ready` |
+
+The public diagnosis was `current_shape_ready`; every terminal was stopped,
+the isolated Core and synthetic repository were used, and teardown reported
+`complete=true`. The exact identity included Core binary digest
+`sha256:edcd86d71fbdd81da2eca59581da8cff0a0432b1944983e1d078958e8b94818f`
+and Provider binary digest
+`sha256:4e87d33ee9afd0c71fb2f84b5f9c2b9e4d09b8aa0a0f56d2d47e62f4182fe713`.
+
+This readiness pass permits, but does not authorize or substitute for, a new
+five-role T4 qualification. Ticket 015 remains blocked until the Analyzer,
+Developer, Reviewer, Tester, and Committer profiles each have a fresh exact-key
+passing certification for the current alpha.4 identity.
+
+## 2026-11-24 cross-role Provider identity drift
+
+One separately authorized five-role T4 ran exactly once after the alpha.4
+readiness pass. It was not retried. Every individual role probe passed, wrote
+one immutable record, and completed teardown:
+
+| Role | TRAE identity | Record digest |
+| --- | --- | --- |
+| Analyzer | `0.217.0-alpha.4` | `sha256:0fccd8a8e94be304ab1cb3829f2f66fe043659718ecf2f33c2b755e6bdf43e32` |
+| Developer | `0.217.0-alpha.4` | `sha256:4e023de6590f3e61a3eaaa26c5ea23939f8c41228d5a2cd3f2a74c301da1b350` |
+| Reviewer | `0.217.0-alpha.4` | `sha256:4e42a4c29fb891167fdd5be92e3e789e556bb8aad473121b3a30a3eac33dc848` |
+| Tester | `0.217.0-alpha.4` | `sha256:37c8c4d82b2ddda7f1d9dbb8eed8493ed7eb2fdec8adc74933eab2a3893e62bf` |
+| Committer | `0.217.0-alpha.5` | `sha256:d8daa8656cd291e725b0edbf7958ce27921578ba2df06691561722a426189987` |
+
+The TRAE installation changed from alpha.4 to alpha.5 between Tester and
+Committer. The catalog resolved the configured executable independently for
+each role, then incorrectly summarized the five individually passing but mixed
+records as `status=ready`. This output is rejected as T4 closure evidence: the
+current Provider identity has no coherent five-role certification set.
+
+The offline correction freezes the first observed executable path, binary
+digest, and version for each configured Provider identity. Every later role
+and the final catalog boundary must match it or fail with
+`provider_identity_changed`. The summary layer independently rejects passing
+records whose Core, Provider, probe, OS, or architecture identities differ,
+using `provider_qualification_identity_mismatch`. Two regression tests first
+reproduced both false-ready paths and then passed with the correction; the
+broader Provider qualification/store/readiness/CLI regression passed 72 tests.
+
+The correction advances the Provider qualification identity to
+`herdr-flow.provider-probe@6` and the acceptance catalog to
+`acceptance-cases@283`, intentionally invalidating the mixed @5 records for a
+fixed release. One formal offline acceptance run passed T0 74/74, T1 150/150
+selectors across 151 cases, T2 55/55, and T3 3/3, with zero failure, error,
+skip, expected failure, or unexpected success. Its manifest digest is
+`sha256:20ffdb1aad137ffafd387a3fdca5932848f266dfe24afdae0e4d13cffa172049`.
+No TRAE process or certification record was created by that acceptance run.
+
+Ticket 015 remains blocked until this fix is committed and deployed, Core is
+reloaded if required by deployment, the now-current TRAE identity passes a new
+readiness probe, and a separately authorized five-role T4 produces one coherent
+exact-key catalog.

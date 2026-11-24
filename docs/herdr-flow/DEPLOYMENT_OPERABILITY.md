@@ -312,6 +312,13 @@ it. Any executable replacement, override change, template/launcher change,
 Core/schema change, probe change, newer failure, or seven-day expiry
 invalidates it immediately.
 
+A multi-role qualification freezes the first observed executable path, binary
+digest, and reported version for each configured Provider identity. Every
+later role and the final catalog boundary must observe the same identity or the
+qualification fails closed with `provider_identity_changed`. A catalog result
+also rejects otherwise passing records whose Core, Provider, probe, OS, or
+architecture identities differ; mixed identities can never report `ready`.
+
 Deploy and rollback preserve history but select only records matching the
 newly active release context. Missing certification fails closed. There is no
 fallback to a different Provider, profile, model, or permission set.
