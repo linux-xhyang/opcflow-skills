@@ -235,6 +235,26 @@ The structural check is read-only. It resolves and fingerprints:
 It does not run a build or modify any repository. Symlink, nesting,
 case-folding, forbidden-path, or dirty-ownership conflicts fail the check.
 
+The public structural qualification is
+`herdr-flow doctor projects --qualify structural --project <id> --json`.
+Its exact key binds the effective Project digest, full Workspace Set identity,
+qualification runner digest, acceptance-case catalog, host OS/architecture,
+and structural policy version. Records are canonical, content-addressed,
+mode `0400`, single-link files below a private Coordinator-owned
+`project-certifications` root. Doctor selection recomputes the exact key;
+Profile, binding, repository, instruction, Skill, test entry, runner, policy,
+catalog, or dirty-baseline drift cannot reuse an old pass.
+Admission failures are also retained as immutable failed attempts. Record
+selection revalidates the canonical key digest, timestamps, catalog and host
+identity, outcome/failure semantics, and structural setup/teardown/verification
+facts; a newer failed attempt for the same key revokes an earlier pass.
+
+The Project qualification catalog always lists the structural, declared build,
+and external-device capabilities. Structural is required. An unselected build
+or device capability is explicitly `not_applicable`, not passed. Selecting a
+capability without its exact record fails closed and never launches that
+qualification implicitly.
+
 ### Spatial Runtime build capabilities
 
 Build qualification is explicit and runs only in a caller-prepared checkout or
@@ -449,6 +469,14 @@ reasons.
 No human waiver can relabel a failing or incomplete manifest as accepted in
 the first version. An exceptional manual deployment remains outside
 `herdr-flow` automation and its audit claims.
+
+The final operator handoff uses a separate
+`herdr-flow.deployment-qualification-manifest@1` record. It preserves the
+T0-T3 merge manifest and binds the clean release, Core tuple, readiness
+identity, all five T4 keys/records, the Project T5 catalog, and every explicit
+`not_applicable` capability. Its outcome and failure reasons are recomputed
+from those inputs during verification; re-hashing an inconsistent decision
+cannot manufacture a qualified result.
 
 ## Planning-time observations
 

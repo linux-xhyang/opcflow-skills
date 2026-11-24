@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from typing import Callable
 import zipfile
 
@@ -30,6 +31,35 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class DeploymentPreflightTest(unittest.TestCase):
+    def test_clean_release_uses_verified_acceptance_source_revision(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository = self._repository(root / "repository")
+            home = root / "home"
+            home.mkdir(mode=0o700)
+            accepted_revision = "a" * 40
+
+            with patch.object(
+                DeploymentManager,
+                "_validate_acceptance_manifest",
+                return_value=("sha256:" + "b" * 64, accepted_revision),
+            ):
+                plan = self._manager().preflight(
+                    DeploymentRequest(
+                        repository=repository,
+                        paths=DeploymentPaths.isolated(home),
+                        dry_run=True,
+                    )
+                )
+
+            self.assertEqual(plan.source_revision, accepted_revision)
+            self.assertNotEqual(
+                plan.source_revision,
+                subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+                ).strip(),
+            )
+
     def test_clean_preflight_is_read_only_and_closes_the_release_identity(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -449,8 +449,11 @@ class DeploymentManager:
         repository = self._validate_repository(request.repository)
         self._validate_paths(request.paths)
         version = self._read_version(repository)
-        acceptance_digest = self._validate_acceptance_manifest(repository)
-        source_revision = self._git(repository, "rev-parse", "HEAD").strip()
+        acceptance_digest, accepted_source_revision = (
+            self._validate_acceptance_manifest(repository)
+        )
+        repository_revision = self._git(repository, "rev-parse", "HEAD").strip()
+        source_revision = accepted_source_revision or repository_revision
         dirty_entries = self._dirty_entries(repository)
         if dirty_entries and not request.allow_dirty:
             raise DeploymentError(
@@ -1377,7 +1380,9 @@ class DeploymentManager:
         return version
 
     @staticmethod
-    def _validate_acceptance_manifest(repository: Path) -> str:
+    def _validate_acceptance_manifest(
+        repository: Path,
+    ) -> tuple[str, str | None]:
         try:
             record = json.loads(
                 (repository / "acceptance-manifest.json").read_text(encoding="utf-8")
@@ -1401,6 +1406,16 @@ class DeploymentManager:
                 verified = AcceptanceManifest.verify(record)
                 if not verified.accepted:
                     raise ValueError("manifest is not accepted")
+                source_revision = record.get("source_revision")
+                if (
+                    not isinstance(source_revision, str)
+                    or len(source_revision) != 40
+                    or any(
+                        character not in "0123456789abcdef"
+                        for character in source_revision
+                    )
+                ):
+                    raise ValueError("accepted source revision is invalid")
                 current_inputs = capture_repository_acceptance_inputs(repository)
                 recorded_inputs = record.get("inputs")
                 if (
@@ -1409,7 +1424,8 @@ class DeploymentManager:
                     != current_inputs.input_digest
                 ):
                     raise ValueError("accepted inputs have drifted")
-            return digest
+                return digest, source_revision
+            return digest, None
         except (
             OSError,
             UnicodeError,

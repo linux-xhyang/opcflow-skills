@@ -111,6 +111,30 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 ScriptedProviderProbeAdapter(self.observation(root)),
             )
 
+            ready_payload = qualification_doctor_payload(
+                (
+                    ConfiguredQualificationResult(
+                        role="analyzer",
+                        permission_profile="analyzer-read-only",
+                        result=alpha4,
+                    ),
+                )
+            )
+            self.assertEqual(
+                ready_payload["identity"],
+                {
+                    "provider": "traex",
+                    "core_version": PINNED_CORE_VERSION,
+                    "core_protocol_generation": 1,
+                    "core_schema_digest": "sha256:" + PINNED_SCHEMA_SHA256,
+                    "core_binary_digest": "invalid",
+                    "provider_cli_version": "0.216.0-alpha.6",
+                    "provider_binary_digest": str(
+                        alpha4.record.key.provider_binary_digest
+                    ),
+                },
+            )
+
             payload = qualification_doctor_payload(
                 (
                     ConfiguredQualificationResult(
@@ -132,6 +156,7 @@ class ProviderQualificationRunnerTest(unittest.TestCase):
                 "provider_qualification_identity_mismatch",
             )
             self.assertEqual(payload["counts"], {"total": 2, "passed": 2, "failed": 0})
+            self.assertIsNone(payload["identity"])
 
     def test_catalog_stops_before_role_when_provider_identity_changes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

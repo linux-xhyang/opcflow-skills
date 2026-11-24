@@ -159,7 +159,9 @@ def readiness_doctor_payload(result: ConfiguredReadinessResult) -> dict[str, obj
             "provider": result.provider,
             "permission_profile": result.permission_profile,
             "identity": {
+                "provider": result.provider,
                 "core_version": _public_version(result.core_version),
+                "core_protocol_generation": PROTOCOL_GENERATION,
                 "core_schema_digest": _public_digest(result.core_schema_digest),
                 "core_binary_digest": _public_digest(result.core_binary_digest),
                 "provider_cli_version": _public_version(
@@ -350,6 +352,11 @@ def qualification_doctor_payload(
     }
     identity_matches = len(identities) <= 1
     ready = bool(items) and passed == len(items) and identity_matches
+    identity = (
+        _catalog_public_identity(items[0].result.record.key)
+        if items and identity_matches
+        else None
+    )
     return {
         "schema": QUALIFICATION_CATALOG_VERSION,
         "status": "ready" if ready else "not_ready",
@@ -362,6 +369,7 @@ def qualification_doctor_payload(
                 else "provider_qualification_failed"
             )
         ),
+        "identity": identity,
         "profiles": [
             {
                 "role": item.role,
@@ -404,6 +412,21 @@ def _catalog_identity(key: ProviderCertificationKey) -> tuple[object, ...]:
         key.os_name,
         key.architecture,
     )
+
+
+def _catalog_public_identity(key: ProviderCertificationKey) -> dict[str, object]:
+    core_binary_digest = key.core_executable_identity.rsplit("@", 1)[-1]
+    return {
+        "provider": key.provider,
+        "core_version": _public_version(key.core_version),
+        "core_protocol_generation": key.protocol_generation,
+        "core_schema_digest": _public_digest(str(key.core_schema_digest)),
+        "core_binary_digest": _public_digest(core_binary_digest),
+        "provider_cli_version": _public_version(key.provider_cli_version),
+        "provider_binary_digest": _public_digest(
+            str(key.provider_binary_digest)
+        ),
+    }
 
 
 def _resolve_executable(value: str) -> Path:

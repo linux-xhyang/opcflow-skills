@@ -306,6 +306,38 @@ Successful results are cached under the local `herdr-flow` state root and are
 invalidated by executable path, binary version, profile digest, or probe-version
 change. The command never changes provider authentication or credentials.
 
+### `doctor projects`
+
+```text
+herdr-flow doctor projects --project <id> [--cwd <prepared-worktree>] \
+  [--qualify structural] [--require-build pack|build_runtime] \
+  [--require-device <capability-id>] --json
+```
+
+`--qualify structural` is the explicit read-only T5 boundary. It resolves the
+portable Project Profile and machine-local binding, admits the exact Git
+Workspace Set, fingerprints repository identities, HEAD/branch and caller-owned
+dirty state, and binds all selected instruction, Skill, test-entry, command,
+host, policy, runner, and acceptance-catalog digests. It writes one immutable
+content-addressed Project certification record under the local state root. It
+does not run a build, test, TaskManager command, or device operation.
+
+Without `--qualify`, the command recomputes the current exact key and selects
+the newest matching record. The structural capability is always required.
+Build and device capabilities are `not_applicable` unless explicitly selected
+with `--require-build` or `--require-device`; once selected, a missing exact
+record fails readiness and never causes an implicit qualification attempt. A
+device selection with no matching machine-local device selector fails as
+`project_device_selector_missing` without discovering or mutating a device.
+Any selection not declared by the resolved Project Profile fails before the
+qualification attempt as `project_capability_selection_invalid`.
+
+For Spatial Runtime, the only accepted build selections remain `pack` and
+`build_runtime`, mapping exactly to `just pack` and `just build_runtime`.
+Neither this doctor nor deployment creates a worktree. A future explicit build
+qualification must receive a caller-prepared checkout or worktree and declared
+generated/output roots.
+
 ## Output modes
 
 Human mode prints the Run ID first for `start`, followed by concise state

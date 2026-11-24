@@ -153,6 +153,26 @@ An unknown or unsupported version, missing digest, altered packaged file,
 invalid configuration, or missing qualification fails readiness with exit 10.
 It creates no admitted Run and launches no terminal.
 
+After deployment, live Provider and Project qualification are summarized in a
+separate canonical `herdr-flow.deployment-qualification-manifest@1` handoff.
+It does not change or replace the merge acceptance manifest embedded in the
+release. The handoff binds the clean release, exact Core and readiness
+identities, all five immutable T4 records, the exact structural T5 record, and
+the status of every declared optional build/device capability. Only required
+capabilities must pass; unselected capabilities are retained explicitly as
+`not_applicable`. Any required missing or failed capability makes the handoff
+`not_qualified`.
+
+Verification independently requires one passing record for each of the five
+distinct role/profile entries, unique T4 key/record identities, exact
+readiness/T4/Core identity agreement, one required structural T5 capability,
+catalog counts recomputed from their entries, and the same source revision in
+the merge manifest and clean release.
+
+Generating or verifying this handoff is read-only with respect to Core,
+Provider, Project repositories, credentials, and devices. It may publish only
+the requested local manifest file using an atomic, conflict-refusing write.
+
 ## Configuration and Herdr-template ownership
 
 Portable configuration follows the immutable release. A Run pins its

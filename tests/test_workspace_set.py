@@ -190,6 +190,8 @@ class WorkspaceSetTest(unittest.TestCase):
                 "build": (("just", "pack"),),
                 "test": (("task-manager", "run"),),
             },
+            external_state=(),
+            device_selectors={},
         )
 
 

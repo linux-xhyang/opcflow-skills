@@ -168,6 +168,8 @@ class ResolvedProject:
     skills: tuple[ResolvedResource, ...]
     test_entries: tuple[ResolvedResource, ...]
     command_allowlists: Mapping[str, tuple[tuple[str, ...], ...]]
+    external_state: tuple[Mapping[str, Any], ...]
+    device_selectors: Mapping[str, Any]
 
 
 def load_configuration(
@@ -494,6 +496,8 @@ def resolve_project(
         skills=skills,
         test_entries=test_entries,
         command_allowlists=command_allowlists,
+        external_state=tuple(profile.document["external_state"]),
+        device_selectors=binding.device_selectors,
     )
 
 

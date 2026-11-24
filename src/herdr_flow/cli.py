@@ -48,6 +48,16 @@ from .provider_qualification_catalog import (
     qualification_doctor_payload,
 )
 from .provider_readiness import READINESS_PROBE_VERSION
+from .project_qualification import (
+    PROJECT_QUALIFICATION_CASE_CATALOG_VERSION,
+    PROJECT_QUALIFICATION_CATALOG_VERSION,
+    ProjectCapabilitySelection,
+    ProjectCertificationStore,
+    ProjectQualificationError,
+    project_structure_doctor,
+    qualify_project_structure,
+)
+from .workspace import WorkspaceSafetyError
 
 
 _PUBLIC_READINESS_ERROR_CODES = frozenset(
@@ -125,6 +135,20 @@ def _parser() -> argparse.ArgumentParser:
     providers.add_argument("--hc", type=Path, help=argparse.SUPPRESS)
     providers.add_argument("--trae-home", type=Path, help=argparse.SUPPRESS)
     providers.add_argument("--json", action="store_true")
+    projects = doctor_commands.add_parser("projects")
+    projects.add_argument("--project", required=True)
+    projects.add_argument("--qualify", choices=("structural",))
+    projects.add_argument("--portable-root", type=Path)
+    projects.add_argument("--local-root", type=Path)
+    projects.add_argument("--cwd", type=Path)
+    projects.add_argument(
+        "--require-build",
+        action="append",
+        default=[],
+    )
+    projects.add_argument("--require-device", action="append", default=[])
+    projects.add_argument("--certification-root", type=Path, help=argparse.SUPPRESS)
+    projects.add_argument("--json", action="store_true")
     agent = commands.add_parser("agent")
     agent_commands = agent.add_subparsers(dest="agent_command")
     launch = agent_commands.add_parser("launch")
@@ -320,6 +344,68 @@ def _main(argv: Sequence[str] | None = None) -> int:
                 "schema": CONFIGURATION_DOCTOR_VERSION,
                 "status": "not_ready",
                 "reason_code": exc.reason_code,
+            }
+            exit_code = ExitCode.READINESS
+        print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+        return int(exit_code)
+
+    if arguments.command == "doctor" and arguments.doctor_command == "projects":
+        if not arguments.json:
+            parser.error("doctor projects currently requires --json")
+        try:
+            release_root = _qualification_release_root()
+            portable_root = (
+                arguments.portable_root
+                or release_root / "config" / "herdr-flow"
+            )
+            local_root = arguments.local_root or _user_root(
+                "XDG_CONFIG_HOME", ".config"
+            ) / "herdr-flow"
+            certification_root = arguments.certification_root or _user_root(
+                "XDG_STATE_HOME", ".local/state"
+            ) / "herdr-flow" / "project-certifications"
+            catalog = load_configuration(
+                portable_root=portable_root,
+                local_root=local_root,
+            )
+            project = resolve_project(
+                catalog,
+                project=arguments.project,
+                cwd_override=arguments.cwd,
+            )
+            store = ProjectCertificationStore(certification_root)
+            selection = ProjectCapabilitySelection(
+                required_builds=tuple(arguments.require_build),
+                required_devices=tuple(arguments.require_device),
+            )
+            if arguments.qualify == "structural":
+                payload = qualify_project_structure(
+                    project,
+                    store=store,
+                    case_catalog_version=PROJECT_QUALIFICATION_CASE_CATALOG_VERSION,
+                    selection=selection,
+                )
+            else:
+                payload = project_structure_doctor(
+                    project,
+                    store=store,
+                    case_catalog_version=PROJECT_QUALIFICATION_CASE_CATALOG_VERSION,
+                    selection=selection,
+                )
+            exit_code = (
+                ExitCode.SUCCESS
+                if payload["status"] == "ready"
+                else ExitCode.READINESS
+            )
+        except (ConfigurationError, WorkspaceSafetyError, ProjectQualificationError) as exc:
+            payload = {
+                "schema": PROJECT_QUALIFICATION_CATALOG_VERSION,
+                "status": "not_ready",
+                "reason_code": getattr(
+                    exc, "reason_code", "project_qualification_unavailable"
+                ),
+                "counts": {"total": 1, "passed": 0, "failed": 1},
+                "capabilities": [],
             }
             exit_code = ExitCode.READINESS
         print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
