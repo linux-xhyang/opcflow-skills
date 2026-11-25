@@ -1,5 +1,6 @@
 {
   "global": {
-    "cmd-shift-h": "mod.open:sessions"
+    "cmd-shift-h": "mod.open:sessions",
+    "cmd-shift-.": "mod.open:sessions-continue"
   }
 }

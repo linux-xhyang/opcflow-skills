@@ -1,68 +1,116 @@
-# Sessions — herdr-app 会话历史列表 mod
+# Sessions — Herdr 会话历史与恢复
 
-在 herdr-app 里列出各 agent CLI（TraeX / Claude Code / Codex / Grok / Cursor / pi）的会话历史，
-支持搜索、当前 Space / CLI 过滤、当前 tab 会话高亮、一键恢复、删除无效会话和打开项目目录。
+保留 `⌘⇧H` 会话面板，新增 `⌘⇧.` 打开目录会话选择面板。
+本机和 remote Space 使用同一套功能；会话数据、索引和修改留在所属机器。
 
-## 安装
-
-```bash
-ln -s "$PWD/config/herdr-mod/sessions" ~/.config/herdr-app/mods/sessions  # 在仓库根目录执行
-herdr-app check ~/.config/herdr-app/mods/sessions          # 验证
-```
-
-也由仓库根目录的 `deploy.sh` 统一部署。
-
-## 打开方式
-
-| 方式 | 命令 |
-| --- | --- |
-| 快捷键（推荐） | `⌘⇧H`：`mod.open:sessions`（按 mod.json 的 overlay 弹出，再按收起）。绑定：keys.json `"global": {"cmd-shift-h": "mod.open:sessions"}` |
-| 命令行 | `herdr-app do mod.open '{"name":"sessions"}'`（toggle） |
-| 侧边面板 | `herdr-app do pane.split '{"direction":"right","mod":"sessions"}'`（常驻右侧） |
+运行路径为 **Herdr JavaScript mod → Rust `herdr-sessions` helper**。helper 编入固定版本的
+[hopback](https://github.com/avgvi/hopback/tree/a9e57b60388512bd53329a9ecb9e39fc665aa24a) 库，
+不需要另装 `hb`、Python 或远端 Herdr mod。TRAE 仍需要目标机器上的 `traecli`。
+旧 `scan.py` 只保留用于历史回归，当前 mod 不执行它。
 
 ## 功能
 
-| 功能 | 实现 |
+| 功能 | 行为 |
 | --- | --- |
-| 会话列表 | 当前 Space 所在 host：TRAE 使用标准 `thread/list` 分页读取逻辑会话；其余 CLI 扫描日志目录。最近 90 天，最多 400 条 |
-| Space 过滤 | 默认只显示当前 host 且 cwd 位于当前激活 Space 工作目录内的会话；可切换“当前 Host 全部项目”，切换 Space/host 时自动跟随 |
-| 标题 | TRAE 优先使用正式会话名称 `name`，其次 `preview`；其余 CLI 取 jsonl 首条 user 消息 |
-| 当前 tab 高亮 | `hc get <addr>` 读 `herdr-mobile-relay.session` 标签 + `agents()` 的 OSC app 上报 |
-| 恢复 | `tab.new {space, folder, argv: ["<cli>", "resume", "<id>"]}`，显式目标当前 Space；映射：TraeX `traecli resume` / Claude `--resume` / Codex `resume` / Grok `resume`；Cursor/pi 不提供恢复，只可打开目录 |
-| 删除 | 本机行内两次确认，5 秒超时取消。TRAE 提示“确认永久删除”，按逻辑 UUID 调用 `traecli delete <id> --force`，保留官方历史依赖保护；其余 CLI 的单个日志移入 `.deleted/`。远端与当前高亮会话不可删除 |
-| 归档 | 本机 TRAE 使用 `traecli archive <id>`；“TRAE 归档”入口查看归档列表，可“取消归档”。操作成功后重新读取列表 |
-| 打开目录 | 本机为 macOS `open` / Linux `xdg-open`；远端改为在会话 cwd 新建 terminal |
-| 自动刷新 | 每 10s + 手动"刷新"按钮；请求进行中不叠加定时刷新，仅在切换 Space、归档筛选或操作会话后补拉 |
+| Agent | TRAE 官方逻辑会话 + hopback 15 类专用 adapters：Claude、Codex、Grok、Cursor、pi、Gemini、OpenCode、Kimi、Kiro、Goose、Antigravity、Copilot CLI/VSCode、Crush、Vibe |
+| 搜索 | 标题、消息、ID、目录；支持 `agent:codex dir:api date:<2d`。TRAE 搜索官方名称/preview/ID，不声称支持全文 |
+| Space / Host | 默认当前 Space live pane cwd；可切当前 host 全项目。目录边界过滤先于分页，`api` 不包含 `api-old` |
+| 分页 | 每页 60 条，加载更多；不再用最近 90 天/全 host 400 条截断历史 |
+| 恢复 / 跳转 | 同 host、同 agent、同逻辑 ID 已运行则跳转；否则在最具体的匹配 Space 开 tab，无匹配时显式在源 machine 新建 Space |
+| Continue | 显示当前 cwd 的候选会话；没有会话时逐级查父目录。提供搜索框和列表，按最近活动/可用时间排序，选择后恢复 |
+| 会话整理 | 本机及远端均可 pin/unpin、设置显示别名、hide/unhide。名称别名不改 agent 官方名称；隐藏不等于归档 |
+| TRAE 管理 | 本机官方 `archive/unarchive/delete`；删除传逻辑 UUID，保留官方历史依赖保护。远端和已打开会话禁止 native 管理 |
+| 日志回收 | 本机 Claude/Codex/Grok/pi 的受管普通 JSONL 日志可移入 `.deleted`，不重新索引；其他来源按 capability 隐藏删除入口 |
+| Fork | 有原生 fork 的 agent；Claude↔Codex 转换。先 dry-run 展示方案和 warnings，再创建/打开。操作 ID 持久化，打开失败可复用已创建结果；结果不确定时要求核查，不自动重建 |
+| 打开目录 | 本机系统文件管理器；远端在原 machine 打开 shell，并先验证目录存在 |
+| 刷新 | 10 秒增量刷新及手动刷新；输入查询只查缓存；每 host 请求串行，迟到结果不能覆盖新 Space/筛选 |
 
-## 数据来源
+列表时间区分开始时间与最近活动时间。由共享数据库读取的 agent 若没有可靠 per-session
+更新时间，显示“开始”，不把整个数据库的修改时间伪装成会话最近活动。
+默认恢复命令使用正常权限模式，不沿用 hopback 的全局 yolo 策略。
 
-TRAE 以标准 app-server 为准，其余 CLI 的目录与 herdr-core `session_log.rs` 一致：
+已打开检测依赖会话 label 或前台/启动 argv 中的恢复 ID。新恢复 terminal 会补 identity label；
+历史 terminal 若没有 label 且 argv 只有 `traex` 等启动命令，无法可靠对应具体逻辑会话。
+这种终端的恢复去重需要 CLI/Core 上报 session ID 才能保证。
 
-| CLI | 目录 |
-| --- | --- |
-| TraeX | `traecli app-server --stdio`，初始化后调用 `thread/list`（`useStateDbOnly: true`），从官方会话索引按 `nextCursor` 分页；继承 `TRAE_HOME` / `TRAECLI_HOME`，不自行读取历史分片或固定版本的 SQLite 数据库 |
-| Claude Code | `~/.claude/projects/<编码项目>/<uuid>.jsonl` |
-| Codex | `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl` |
-| Grok | `$GROK_HOME/sessions`（默认 `~/.grok/sessions`） |
-| Cursor | `~/.cursor/projects` |
-| pi | `~/.pi/agent/sessions` |
+## 安装
 
-## 注意事项
+在仓库根目录执行，本机首次构建需要 Rust 和 C 编译环境；SQLite 已 bundled：
 
-- 依赖 python3；TRAE 还需要 PATH 中的 `traecli` 支持 `thread/list` 与 `archive` / `unarchive` / `delete`。
-- 远端扫描不要求远端部署 Herdr mod：本机读取已部署的 `scan.py`，通过 `python3 -c` 在目标 machine 内存执行同一源码；结果带 host 身份，绝不与本地结果混合。
-- TRAE 使用标准列表返回的逻辑会话 `id` 恢复，默认交互来源过滤由 TRAE 实现；当前 tab 高亮兼容 `traecli` 的 OSC app 标识。
-- 同一 TRAE 会话可以有多个分页历史文件，它们不是独立会话。禁止将 TRAE 的 `.jsonl` 路径传给删除助手；`--force` 只跳过 CLI 二次提示，不绕过历史依赖保护。
-- TRAE 列表接口失败时显示原因，并继续列出其他 CLI；不会退回逐文件扫描。每次列表读取使用短生命周期的标准 stdio 服务，完成或超时后关闭，不启动对话轮次。
-- 列表读取不触发全量历史扫描/元数据修复，避免旧版远端 TRAE 被大量历史文件拖慢。扫描器限制为 20 秒，Herdr 执行限制为 30 秒，界面另有 35 秒超时保护；过期结果不会覆盖后续列表。
-- “TRAE 归档”只列归档的 TRAE 会话；仍应用当前 Space 和搜索条件。远端可以查看归档列表，修改操作仍仅允许本机。
-- codex/grok 的 resume id 按文件名推断（best-effort），如 CLI 版本不接受可自行改 `CLI_META` 里的命令
-- 其他 CLI 会话标题只在文件头部 128KB 内找；超长会话若首条消息在更深处会退化为文件名。
+```bash
+config/herdr-mod/sessions/helper/build.sh
+config/herdr-mod/sessions/helper/install.sh \
+  config/herdr-mod/sessions/bin/darwin-arm64/herdr-sessions
+config/herdr-mod/sessions/helper/deploy.sh
+herdr-app check config/herdr-mod/sessions
+herdr-app check config/herdr-mod/sessions-continue
+```
 
-## 已知坑（herdr-app 0.1.x 排查记录）
+`build.sh` 生成平台目录和 SHA256SUMS；Linux 本机生成 `bin/linux-x86_64` 等目录。
+它也接受 Rust target triple，但需要已安装目标工具链及 linker。发行二进制应由对应平台构建和验证。
+Cargo.lock 和 hopback commit 固定依赖，升级需显式修改并重跑合同测试。
 
-1. **exec 传绝对路径脚本参数会吞 stdout**：`exec("python3", [script])` 进程正常退出但 stdout 为空；用 `exec("sh", ["-c", 'exec python3 "$@"', "sessions", path, ...args])` 包装，动态参数始终作为独立 argv。
-2. **多实例元素 id 冲突**：弹窗实例与侧边面板实例共存时，相同 `.id()` 会导致行画不出来。根节点 id 须实例唯一（`Date.now()`），行元素不要加 id。
-3. **popup 的 `overlay.height` 只是上限**：自然尺寸 popup 中，纯 `.flex_1()` 列表会收缩为 0 高度，表现为底部有会话计数但没有任何行。根节点使用 `.w_full()`，滚动区必须设置显式且有上限的 `.h(...)`；延迟 `cx.notify()` 只解决异步数据到达后的重绘，不能代替高度约束。
-4. **gpui 色值没有 `transparent`**：用 `#00000000` 或与背景同色的 theme token。
-5. **`tab.new.argv` 必须是参数数组**：传入 `"traecli resume <id>"` 这样的整条字符串会被当成无效 agent 参数，最终只打开空 shell；必须传 `["traecli", "resume", id]`。行内按钮还需要 `cx.stop_propagation()`，否则会继续触发行点击并重复恢复。
+`install.sh` 校验传输 SHA256、执行协议 probe 后原子替换
+`~/.local/bin/herdr-sessions`；旧版保存在 `.previous`。安装目录不存在时创建它。
+可以用下面的命令给已添加到 Herdr 的 Linux machine 安装**已构建的对应平台二进制**：
+
+```bash
+config/herdr-mod/sessions/helper/install.sh \
+  config/herdr-mod/sessions/bin/linux-x86_64/herdr-sessions --on yun-pc
+```
+
+此路径经 `hc exec --on ... -i` 传输，不要求远端 Python、Node、Rust 或已部署 mod。
+若从源码在远端构建，只需把 `helper/{Cargo.toml,Cargo.lock,src,tests}` 放到远端临时目录，
+运行 `cargo test --locked` 和 `cargo build --release --locked` 后安装输出。
+
+`deploy.sh --dry-run` 只预览；实际部署只管理 Sessions 两个 mod 的链接和缺失快捷键，
+保留快捷键冲突，拒绝覆盖已有 mod override，不构建/部署 herdr-flow、不切换 layout。
+完整仓库的 `deploy-herdr.sh` 也会部署这两个 mod，但 helper 二进制应先安装。
+
+回退 helper 时将 `.previous` 恢复到 `herdr-sessions`；首次安装没有 previous。
+快捷键旧文件保存在 `keys.json.sessions-backup`。UI 源码可通过 git 恢复版本；旧 UI 使用
+Python scanner，新 helper 的安装不会删除或修改旧 scanner 和 agent 历史。
+
+## 使用
+
+- `⌘⇧H`：打开/收起完整 Sessions 面板；侧栏仍可用 `pane.split {"direction":"right","mod":"sessions"}`。
+- `⌘⇧.` 或“选择目录会话”：打开可搜索的目录会话列表；↑/↓ 选择、Enter 或“恢复”确认，已有 terminal 则聚焦。
+- 点击行选择，再操作工具栏；“恢复”按钮直接恢复或跳转。
+- ↑/↓ 选择、Enter 恢复、Tab/Shift+Tab 切 agent；上一组/下一组切换可见十条，加载更多取下一页。
+- Ctrl+T 置顶、Ctrl+R 重命名、Ctrl+X 隐藏、Ctrl+Y 复制命令、Ctrl+S 切范围、Ctrl+F 打开默认 Fork 方案。
+- 删除需要 5 秒内两次点击；TRAE 提示“确认永久删除”，日志来源提示“确认回收”。
+
+## 环境和 remote 边界
+
+- helper 在**目标机器**探测 PATH；支持 `HERDR_SESSIONS_BIN` 指定二进制，否则 PATH 优先、回退 `$HOME/.local/bin/herdr-sessions`。
+- 数据来源继承目标 HOME、TRAE_HOME/TRAECLI_HOME、CODEX_HOME、CLAUDE_CONFIG_DIR、GROK_HOME；Codex/Claude 自定义 home 已显式接入 adapter。
+- 默认索引位于 `$XDG_CACHE_HOME/herdr-sessions/<profile>/`（默认 `~/.cache`），profile 包含 agent home 环境。
+  可设 `HERDR_SESSIONS_STATE` 改索引目录；`HERDR_SESSIONS_TRAE` 改 TRAE 可执行文件。
+- helper 以 OS 文件锁串行索引/写操作，崩溃后自动释放；TRAE 完整分页成功后才替换缓存，失败保留上次结果并显示原因。
+- TRAE RPC 20 秒截止；helper 28 秒结束自身进程组；Herdr exec 30 秒；UI transport 33 秒超时并释放队列。
+- 主键包含 machine、agent、逻辑 ID；焦点切换后，不把已点击的恢复/元数据操作改投新机器。
+- 当前已验证 macOS arm64 + remote Linux x86_64。Windows 的 helper 构建/路径/launcher 未支持；其他 CPU 目标需独立认证。
+- app 两个独立 mod 不能跨目录 import，所以 Continue 带两个共享模块副本；修改共享模块后同步副本，包装测试检查它们逐字一致。
+
+## 开发与验证
+
+Registry 统一进入 `HopbackAdapter`，其下有 16 个逐 CLI 的 `AgentAdapter`，包括 TRAE。
+agent 的 scan/parse 输出统一 `IndexedSession`，全部进入 `sessions.db`，后端统一搜索和会话整理。
+Claude 等来源复用 hopback 日志解析，TraeAdapter 适配官方 RPC；源缓存不再承担应用搜索。
+公共 Fork 日志为 `operations.db`，升级时保留并迁移旧记录。
+详细调用路径见 [adapter 架构说明](../../../docs/research/herdr-sessions-adapter-architecture.md)。
+
+```bash
+node --test config/herdr-mod/sessions/*.test.mjs config/herdr-mod/sessions-continue/main.test.mjs
+cargo test --locked --manifest-path config/herdr-mod/sessions/helper/Cargo.toml
+python3 -B -m unittest discover -s config/herdr-mod/sessions -p 'test_*.py'
+```
+
+Python 仅用于保留的 scanner 回归及打包检查；产品运行无 Python 依赖。
+Rust 进程级合同测试用临时 HOME/索引、假的官方 app-server 和真实 agent 日志，
+覆盖逻辑分页、Codex 格式/全文、目录边界、受管回收、元数据与官方管理的差异、
+断线缓存、Continue 排序和 Fork 幂等。JS 测试覆盖 host 隔离、已开跳转、
+捕获上下文、分页、超时、查询串行和 Fork 打开失败重试。
+
+上游 MIT 许可保存在 `HOPBACK-LICENSE`，随发行二进制一起复制。
+设计依据：[调研报告](../../../docs/research/herdr-hopback-session-comparison.md)。

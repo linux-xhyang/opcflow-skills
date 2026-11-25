@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "link_handlers": [{
+    "kind": "file",
+    "pattern": "(?i)(?:\\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm|rs|go|py|js|jsx|ts|tsx|java|kt|kts|cs|swift|el|lisp|clj|sh|bash|zsh|fish|shader|vert|frag|comp|glsl|wgsl|hlsl|md|markdown|txt|log|json|yaml|yml|toml|xml|csv|cmake)|/(?:Makefile|Dockerfile|Justfile|AGENTS\\.md))(?::[0-9]+(?::[0-9]+)?)?(?:#L[0-9]+(?:-L?[0-9]+)?)?[.。．)）]*$"
+  }]
+}

@@ -6,6 +6,7 @@ import {
   STORE_KEY,
   agentLaunch,
   commandsForSpace,
+  commandContext,
   importLegacy as migrateLegacy,
   normalizeStore,
   remove,
@@ -15,16 +16,7 @@ import {
 } from "./model.js";
 
 function currentContext() {
-  const space = spaces().find((candidate) => candidate.active);
-  const focus = focused();
-  const pane = focus?.pane ? panes().find((candidate) => candidate.pane === focus.pane) : null;
-  return {
-    space: space?.id ?? null,
-    folder: pane?.cwd || focus?.cwd || space?.folder || null,
-    on: focus?.pane === null
-      ? (focus?.terminal?.includes("/") ? focus.terminal.split("/")[0] : null)
-      : space?.machine ?? null,
-  };
+  return commandContext(spaces(), panes(), focused());
 }
 
 function newId() {

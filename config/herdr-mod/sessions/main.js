@@ -1,311 +1,381 @@
-// Sessions: herdr-app 会话历史列表 panel mod。
-//
-// 列出各 agent CLI（TraeX / Claude Code / Codex / Grok / Cursor / pi）的会话历史：
-//   - 搜索（标题 / 项目路径）、按 CLI 过滤
-//   - 当前 tab 的会话高亮（读 hc 终端的 herdr-mobile-relay.session 标签）
-//   - 恢复：在新 tab 里跑对应 CLI 的 resume 命令
-//   - 打开会话所在项目目录（macOS: open，Linux: xdg-open）
-//
-// 数据来源: scan.py（TRAE 使用 thread/list，其余 CLI 扫描会话日志）。
-// 打开方式: pane.split {"direction": "right", "mod": "sessions"}
+// Sessions: host-scoped history and resume UI; all data operations use Rust.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Textarea, TextareaState } from "gpui-base";
-import { theme, exec, run, spaces, panes, focused, agents, appHome, readTextFile, window } from "herdr";
+import { v_flex, h_flex, Input, InputState } from "gpui-base";
+import {
+  theme,
+  exec,
+  run,
+  spaces,
+  panes,
+  focused,
+  terminals,
+  checking,
+  window,
+  props,
+} from "herdr";
+import {
+  CLI_META,
+  APP_TO_CLI,
+  sessionKey,
+  contextKey,
+  activeContext,
+  addressMachine,
+  findOpen,
+  bestSpace,
+  resumeArgv,
+  shellJoin,
+  parentPaths,
+} from "./session-model.js";
+import { createBackend } from "./session-backends.js";
 
-// 各 CLI 的显示名与恢复命令；没有 resume 的（cursor/pi）只提供打开目录
-const CLI_META = {
-  traex: { label: "TraeX", resume: (id) => ["traecli", "resume", id] },
-  claude: { label: "Claude", resume: (id) => ["claude", "--resume", id] },
-  codex: { label: "Codex", resume: (id) => ["codex", "resume", id] },
-  grok: { label: "Grok", resume: (id) => ["grok", "resume", id] },
-  cursor: { label: "Cursor" },
-  pi: { label: "pi" },
+const launches = new Map();
+const uuid = () =>
+  "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = Math.floor(Math.random() * 16);
+    return (c === "x" ? r : (r & 3) | 8).toString(16);
+  });
+const time = (s) => {
+  const seconds = s.updatedAt ?? s.createdAt ?? s.mtime;
+  return seconds
+    ? new Date(seconds * 1000).toLocaleString() +
+        (s.timeKind === "created" ? " · 开始" : "")
+    : "";
 };
-// OSC 7501 app 名 → 我们的 cli 键
-const APP_TO_CLI = {
-  traecli: "traex",
-  traex: "traex",
-  "traex-tui": "traex",
-  "claude-code": "claude",
-  codex: "codex",
-  grok: "grok",
-  cursor: "cursor",
-  pi: "pi",
-};
-const CLIS = ["traex", "claude", "codex", "grok", "cursor", "pi"];
-const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-// A remote Herdr core runs programs on its own host but does not receive this
-// app's mod files.  Read scan.py locally and execute its exact UTF-8 source in
-// the remote Python process, with its normal command-line arguments restored.
-const REMOTE_SCANNER_BOOTSTRAP = "import base64,sys;source,*args=sys.argv[1:];sys.argv=['scan.py',*args];exec(compile(base64.b64decode(source).decode('utf-8'),'<herdr-sessions-scan>','exec'))";
-
-function base64Utf8(value) {
-  // gpui-shell deliberately exposes only ES2022 byte primitives. scan.py is
-  // UTF-8 source, so encode it directly before passing it as one argv string.
-  const bytes = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const codepoint = value.codePointAt(index);
-    if (codepoint > 0xffff) index += 1;
-    if (codepoint <= 0x7f) bytes.push(codepoint);
-    else if (codepoint <= 0x7ff) bytes.push(0xc0 | (codepoint >> 6), 0x80 | (codepoint & 0x3f));
-    else if (codepoint <= 0xffff) bytes.push(0xe0 | (codepoint >> 12), 0x80 | ((codepoint >> 6) & 0x3f), 0x80 | (codepoint & 0x3f));
-    else bytes.push(0xf0 | (codepoint >> 18), 0x80 | ((codepoint >> 12) & 0x3f), 0x80 | ((codepoint >> 6) & 0x3f), 0x80 | (codepoint & 0x3f));
-  }
-  let encoded = "";
-  for (let index = 0; index < bytes.length; index += 3) {
-    const left = bytes[index];
-    const middle = bytes[index + 1];
-    const right = bytes[index + 2];
-    encoded += BASE64[left >> 2];
-    encoded += BASE64[((left & 0x03) << 4) | ((middle ?? 0) >> 4)];
-    encoded += middle === undefined ? "=" : BASE64[((middle & 0x0f) << 2) | ((right ?? 0) >> 6)];
-    encoded += right === undefined ? "=" : BASE64[right & 0x3f];
-  }
-  return encoded;
-}
-
-function normalizePath(path) {
-  return (path || "").replace(/\\/g, "/").replace(/\/+$/, "");
-}
-
-function sessionKey(session) {
-  return `${session.machine ?? "local"}:${session.cli}:${session.id}`;
-}
-
-function activeSpaceContext() {
-  const space = spaces().find((s) => s.active);
-  if (!space) return { id: null, name: "当前 Space", machine: null, roots: [] };
-  const tabs = new Set((space.tabs ?? []).map((tab) => tab.id));
-  const paneRoots = panes()
-    .filter((pane) => tabs.has(pane.tab) && pane.cwd)
-    .map((pane) => normalizePath(pane.cwd));
-  // live pane 的 cwd 比 space 创建时的 folder 更准确；后者可能只是 $HOME。
-  const candidates = paneRoots.length ? paneRoots : [normalizePath(space.folder)];
-  const roots = [...new Set(candidates.filter(Boolean))].filter(
-    (path, _index, all) => !all.some((other) => other !== path && path.startsWith(other + "/")),
-  );
-  return { id: space.id, name: space.name || "当前 Space", machine: space.machine ?? null, roots };
-}
-
-function inSpace(session, context) {
-  if ((session.machine ?? null) !== context.machine) return false;
-  // A remote space may not expose its cwd until one of its panes is shown.
-  // In that case "current Space" safely means all sessions on that host,
-  // rather than silently showing an empty local-looking list.
-  if (!context.roots.length) return true;
-  const cwd = normalizePath(session.cwd);
-  return Boolean(cwd && context.roots.some((root) => cwd === root || cwd.startsWith(root + "/")));
-}
-
-function fmtTime(sec) {
-  if (!sec) return "";
-  const d = new Date(sec * 1000);
-  const now = new Date();
-  const days = Math.floor((now - d) / 86400000);
-  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  const md = `${d.getMonth() + 1}/${d.getDate()}`;
-  if (days <= 0) return hm;
-  if (days === 1) return "昨天 " + hm;
-  if (days < 7) return `${days} 天前`;
-  if (d.getFullYear() === now.getFullYear()) return md;
-  return `${d.getFullYear()}/${md}`;
-}
 
 export default class Sessions extends View {
+  context() {
+    return activeContext(spaces(), panes());
+  }
   init(_props, cx) {
-    this.query = TextareaState.new({ placeholder: "搜索标题 / 项目路径", rows: 1 });
-    this.query.on("change", (_e, cx) => cx.notify());
-    this.uid = `sessions-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    this.backend = createBackend(exec);
+    this.uid = `sessions-${uuid()}`;
+    this.query = InputState.new({
+      placeholder: "搜索标题 / 消息 / ID · agent:codex dir:api date:<2d",
+    });
+    this.renameInput = InputState.new({
+      placeholder: "显示名称，留空恢复原名",
+    });
+    this.query.on("change", (_e, cx) => this.changed(cx));
+    this.query.on("submit", (_e, cx) => this.enter(cx));
+    this.renameInput.on("submit", (_e, cx) => this.saveRename(cx));
     this.cli = "all";
     this.scope = "space";
+    this.showArchived = false;
+    this.showHidden = false;
     this.sessions = [];
+    this.providers = Object.keys(CLI_META);
+    this.total = 0;
+    this.nextOffset = null;
+    this.at = 0;
     this.loading = false;
     this.error = null;
-    this.pendingDelete = null;
-    this.actionKey = null;
     this.actionError = null;
-    this.showArchived = false;
+    this.actionKey = null;
     this.scanGeneration = 0;
+    this.focusGeneration = 0;
     this.refreshPending = false;
+    this.refreshIndex = false;
     this.activeScan = null;
-    this.currentKey = null; // `${cli}:${id}` 当前 tab 的会话
-    this.contextKey = null;
-    this.remoteScanner = null;
+    this.currentKey = null;
+    this.pendingDelete = null;
     this.updated = 0;
-    this.refresh(cx);
+    this.rename = null;
+    this.fork = null;
+    this.menu = true;
+    this.contextKey = contextKey(this.context());
+    if (checking()) return;
+    this.query.focus();
+    this.refresh(cx, true);
     this.refreshCurrent(cx);
     cx.timer.every(10000, (cx) => {
-      this.refresh(cx);
+      this.refresh(cx, true);
       this.refreshCurrent(cx);
     });
-    // 弹窗挂载的首帧布局可能不完整（行画不出来），分阶段补重渲染，
-    // 单个 notify 可能被入场动画吞掉，多档位保险
-    for (const delay of [250, 700, 1500]) {
-      cx.spawn(async (cx) => {
-        await cx.sleep(delay);
-        cx.notify();
-      });
-    }
+    if (props()?.continue) cx.spawn(async (cx) => this.continueHere(cx));
   }
 
-  // 当前 tab 的会话：先取 focused pane 的终端；焦点在 mod pane 时回退到
-  // 该 tab 的第一个 agent。会话 id 读 hc 终端的 herdr-mobile-relay.session 标签；
-  // CLI 类别从 agents() 的 OSC app 上报拿。
-  async refreshCurrent(cx) {
-    const f = focused();
-    const list = agents();
-    const p = f?.pane ? panes().find((x) => x.pane === f.pane) : null;
-    let addr = p?.terminal ?? f?.terminal ?? null;
-    if (!addr && f?.tab) {
-      addr = list.find((a) => a.tab === f.tab)?.address ?? null;
+  selected() {
+    return this.sessions[this.at] ?? null;
+  }
+  changed(cx) {
+    this.scanGeneration++;
+    this.sessions = [];
+    this.at = 0;
+    this.nextOffset = null;
+    this.rename = null;
+    this.fork = null;
+    this.pendingDelete = null;
+    const generation = this.scanGeneration;
+    cx.timer.after(160, (cx) => {
+      if (generation === this.scanGeneration) this.refresh(cx);
+    });
+    cx.notify();
+  }
+  refresh(cx, refresh = false, append = false) {
+    if (this.loading) {
+      if (this.activeScan?.generation !== this.scanGeneration) {
+        this.refreshPending = true;
+        this.refreshIndex ||= refresh;
+      }
+      return;
     }
-    let key = null;
-    if (addr) {
-      const machine = addr.includes("/") ? addr.split("/")[0] : activeSpaceContext().machine;
-      const terminal = machine && addr.startsWith(`${machine}/`) ? addr.slice(machine.length + 1) : addr;
-      const r = await exec("hc", ["get", terminal, "--json"], { on: machine }).catch(() => null);
-      if (r?.code === 0) {
-        try {
-          const id = JSON.parse(r.stdout).labels?.["herdr-mobile-relay.session"] ?? null;
-          if (id) {
-            const app = list.find((a) => a.address === addr)?.app;
-            const cli = APP_TO_CLI[app] ?? null;
-            key = cli ? `${cli}:${id}` : null;
-          }
-        } catch {
-          key = null;
+    const context = this.context();
+    if (!context.id) return;
+    const generation = this.scanGeneration;
+    const scan = { generation, context: contextKey(context) };
+    this.activeScan = scan;
+    this.loading = true;
+    this.error = null;
+    const request = {
+      op: "list",
+      query: this.query.value(),
+      agent: this.cli,
+      roots: this.scope === "space" ? context.roots : [],
+      archived: this.showArchived,
+      include_hidden: this.showHidden,
+      refresh,
+      offset: append ? (this.nextOffset ?? 0) : 0,
+      limit: 60,
+    };
+    cx.spawn(async (cx) => {
+      try {
+        const data = await this.backend.request(context, request, cx);
+        if (
+          this.activeScan !== scan ||
+          generation !== this.scanGeneration ||
+          scan.context !== contextKey(this.context())
+        )
+          return;
+        const rows = data.sessions.map((s) => ({
+          ...s,
+          machine: context.machine,
+        }));
+        const selected = this.selected();
+        const seen = new Set(append ? this.sessions.map(sessionKey) : []);
+        this.sessions = append
+          ? [...this.sessions, ...rows.filter((s) => !seen.has(sessionKey(s)))]
+          : rows;
+        this.total = data.meta.total;
+        this.nextOffset = data.meta.next_offset ?? null;
+        this.providers = data.providers ?? this.providers;
+        this.error = (data.warnings ?? []).join("\n") || null;
+        this.updated = Date.now();
+        const index = selected
+          ? this.sessions.findIndex(
+              (s) => sessionKey(s) === sessionKey(selected),
+            )
+          : -1;
+        this.at =
+          index >= 0
+            ? index
+            : Math.min(this.at, Math.max(0, this.sessions.length - 1));
+      } catch (e) {
+        if (
+          this.activeScan === scan &&
+          generation === this.scanGeneration &&
+          scan.context === contextKey(this.context())
+        )
+          this.error = String(e);
+      } finally {
+        if (this.activeScan !== scan) return;
+        this.loading = false;
+        this.activeScan = null;
+        if (this.refreshPending) {
+          const refresh = this.refreshIndex;
+          this.refreshPending = false;
+          this.refreshIndex = false;
+          this.refresh(cx, refresh);
         }
+        cx.notify();
+      }
+    });
+  }
+
+  async refreshCurrent(cx) {
+    const generation = ++this.focusGeneration,
+      context = this.context(),
+      contextId = contextKey(context);
+    const f = focused();
+    let address =
+      f?.terminal ?? panes().find((p) => p.pane === f?.pane)?.terminal;
+    if (!address && f?.tab)
+      address = panes().find((p) => p.tab === f.tab && p.terminal)?.terminal;
+    let key = null;
+    if (address) {
+      const machine = addressMachine(address);
+      if (machine === context.machine) {
+        try {
+          const terminal = machine
+            ? address.slice(machine.length + 1)
+            : address;
+          const r = await exec("hc", ["get", terminal, "--json"], {
+            on: machine,
+            timeout: 5000,
+          });
+          if (r.code === 0) {
+            const data = JSON.parse(r.stdout),
+              labels = data.labels ?? {};
+            const exe = String(data.foreground?.argv?.[0] ?? "")
+              .split("/")
+              .pop();
+            const cli =
+              labels["sessions.agent"] ??
+              APP_TO_CLI[data.report?.app] ??
+              APP_TO_CLI[exe];
+            const id =
+              labels["sessions.id"] ?? labels["herdr-mobile-relay.session"];
+            if (id && cli) key = sessionKey({ machine, cli, id });
+          }
+        } catch {}
       }
     }
+    if (
+      generation !== this.focusGeneration ||
+      contextId !== contextKey(this.context())
+    )
+      return;
     if (this.currentKey !== key) {
       this.currentKey = key;
       cx.notify();
     }
   }
 
-  refresh(cx) {
-    if (this.loading) {
-      // Periodic ticks must not keep slow remote scans permanently queued.
-      // Queue only when a context/filter change or mutation invalidated the scan.
-      if (this.activeScan?.generation !== this.scanGeneration) this.refreshPending = true;
-      return;
-    }
-    const context = activeSpaceContext();
-    const generation = this.scanGeneration;
-    const archived = this.showArchived;
-    const scan = { generation };
-    this.activeScan = scan;
-    this.loading = true;
-    // Herdr normally enforces the exec timeout. Also bound the UI wait if a
-    // disconnected remote transport never settles its promise.
-    cx.timer.after(35000, (cx) => {
-      if (this.activeScan !== scan) return;
-      this.activeScan = null;
-      this.loading = false;
-      if (generation === this.scanGeneration && context.id === activeSpaceContext().id) {
-        this.error = "会话读取超时，请检查远端连接后点击刷新";
+  jump(t) {
+    const p = panes().find((p) => p.terminal === (t.address ?? t.id));
+    if (p) {
+      const sp = spaces().find((s) =>
+        (s.tabs ?? []).some((tab) => tab.id === p.tab),
+      );
+      if (sp) run("space.select", { id: sp.id });
+      run("tab.select", { id: p.tab });
+      run("pane.focus", { pane: p.pane });
+    } else run("pane.focus", { terminal: t.address ?? t.id });
+  }
+  markNew(s, cx) {
+    for (const delay of [150, 600, 1800])
+      cx.timer.after(delay, (cx) => {
+        const t = findOpen(s, terminals());
+        if (!t) return;
+        const address = t.address ?? t.id;
+        const local = s.machine ? address.slice(s.machine.length + 1) : address;
+        cx.spawn(async () => {
+          await exec(
+            "hc",
+            ["label", local, `sessions.agent=${s.cli}`, `sessions.id=${s.id}`],
+            { on: s.machine, timeout: 5000 },
+          ).catch(() => {});
+        });
+      });
+  }
+  async launch(s, argv, cx, { fork = false } = {}) {
+    if (!argv.length || !s.cwd) throw new Error("会话缺少恢复命令或工作目录");
+    if (!fork) {
+      const open = findOpen(s, terminals());
+      if (open) {
+        this.jump(open);
+        return;
       }
-      if (this.refreshPending) {
-        this.refreshPending = false;
-        this.refresh(cx);
+    }
+    const key = sessionKey(s),
+      until = launches.get(key);
+    if (until && until > Date.now()) return;
+    launches.set(key, Date.now() + 8000);
+    const context = { machine: s.machine ?? null };
+    try {
+      const result = await this.backend.request(
+        context,
+        { op: "directory", cwd: s.cwd },
+        cx,
+      );
+      if (!result.exists) throw new Error(`目录不存在：${s.cwd}`);
+      // Use the captured host and source cwd, never the newly focused host.
+      const sp = bestSpace(s, spaces(), panes());
+      if (sp) {
+        run("space.select", { id: sp.id });
+        run("tab.new", {
+          space: sp.id,
+          folder: s.cwd,
+          argv,
+          name: s.title.slice(0, 40),
+        });
+      } else
+        run("space.new", {
+          machine: s.machine ?? "",
+          folder: s.cwd,
+          argv,
+          tab: s.title.slice(0, 40),
+        });
+      if (!fork) this.markNew(s, cx);
+    } catch (e) {
+      launches.delete(key);
+      throw e;
+    }
+  }
+  resume(s, cx) {
+    if (s.archived || !s.capabilities?.resume) return;
+    cx.spawn(async (cx) => {
+      try {
+        await this.launch(s, resumeArgv(s), cx);
+      } catch (e) {
+        this.actionError = String(e);
       }
       cx.notify();
     });
-    cx.spawn(async (cx) => {
-      try {
-        const r = await this.scan(context, archived);
-        if (r.code !== 0) throw new Error(r.stderr || `scan.py 退出码 ${r.code}`);
-        const data = JSON.parse(r.stdout || "{}");
-        if (this.activeScan !== scan || generation !== this.scanGeneration || context.id !== activeSpaceContext().id) return;
-        this.sessions = (data.sessions || [])
-          .map((session) => ({ ...session, machine: context.machine }));
-        this.error = (data.warnings || []).join("\n") || null;
-        this.updated = Date.now();
-      } catch (e) {
-        if (this.activeScan === scan && generation === this.scanGeneration && context.id === activeSpaceContext().id) this.error = String(e);
-      } finally {
-        if (this.activeScan !== scan) return;
-        this.activeScan = null;
-        this.loading = false;
-        if (this.refreshPending) {
-          this.refreshPending = false;
-          this.refresh(cx);
-        }
-        cx.notify();
-      }
-    });
   }
-
-  async scannerSource() {
-    if (this.remoteScanner) return this.remoteScanner;
-    const source = await readTextFile(appHome() + "/mods/sessions/scan.py");
-    if (source === null || !source.trim()) throw new Error("Cannot read the local Sessions scanner source");
-    this.remoteScanner = base64Utf8(source);
-    return this.remoteScanner;
+  enter(cx) {
+    if (this.rename) return this.saveRename(cx);
+    if (this.fork) return this.performFork(cx);
+    const s = this.selected();
+    if (s) this.resume(s, cx);
   }
-
-  async scan(context, archived = false) {
-    const args = archived ? ["--archived"] : [];
-    if (!context.machine) {
-      // exec with an absolute Python-script argument loses stdout in this app;
-      // preserve the proven local wrapper path.
-      return exec("sh", ["-c", 'exec python3 "$@"', "sessions", appHome() + "/mods/sessions/scan.py", ...args], { timeout: 30000 });
-    }
-    const source = await this.scannerSource();
-    // Herdr's remote exec wrapper can reinterpret a leading `-c` passed
-    // directly to Python.  Its sh -c path is established by the local scanner
-    // and keeps both dynamic values as positional parameters, never shell text.
-    return exec(
-      "sh",
-      ["-c", 'exec python3 -c "$@"', "sessions", REMOTE_SCANNER_BOOTSTRAP, source, ...args],
-      { on: context.machine, timeout: 30000 },
-    );
-  }
-
-  filtered(context = activeSpaceContext()) {
-    const q = this.query.value().trim().toLowerCase();
-    const scope = this.scope ?? "space";
-    return this.sessions.filter(
-      (s) =>
-        (scope === "all" || inSpace(s, context)) &&
-        (this.cli === "all" || s.cli === this.cli) &&
-        (!q || s.title.toLowerCase().includes(q) || s.cwd.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)),
-    );
-  }
-
-  resume(s, cx) {
-    const cmd = CLI_META[s.cli]?.resume;
-    const context = activeSpaceContext();
-    if (s.archived || !cmd || !context.id || (s.machine ?? null) !== context.machine) return;
-    run("tab.new", {
-      space: context.id,
-      folder: s.cwd || undefined,
-      argv: cmd(s.id),
-      name: s.title.replace(/\s+/g, " ").slice(0, 40) || undefined,
-    });
+  continueHere(cx) {
+    run("mod.open", { name: "sessions-continue" });
     cx.notify();
   }
 
   openFolder(s, cx) {
-    const context = activeSpaceContext();
-    if (s.machine) {
-      if (context.id && (s.machine ?? null) === context.machine) run("tab.new", { space: context.id, folder: s.cwd || undefined });
-      cx.notify();
-      return;
-    }
-    const plat = window()?.platform;
-    exec(plat === "macos" ? "open" : "xdg-open", [s.cwd]).catch(() => {});
-    cx.notify();
+    if (s.machine)
+      cx.spawn(async (cx) => {
+        try {
+          const r = await this.backend.request(
+            { machine: s.machine },
+            { op: "directory", cwd: s.cwd },
+            cx,
+          );
+          if (!r.exists) throw new Error("远端目录不存在");
+          const sp = bestSpace(s, spaces(), panes());
+          if (sp) run("tab.new", { space: sp.id, folder: s.cwd });
+          else run("space.new", { machine: s.machine, folder: s.cwd });
+        } catch (e) {
+          this.actionError = String(e);
+        }
+        cx.notify();
+      });
+    else
+      cx.spawn(async (cx) => {
+        try {
+          const r = await exec(
+            window()?.platform === "macos" ? "open" : "xdg-open",
+            [s.cwd],
+            { on: null, timeout: 5000 },
+          );
+          if (r.code) throw new Error(r.stderr);
+        } catch (e) {
+          this.actionError = String(e);
+        }
+        cx.notify();
+      });
   }
-
   requestDelete(s, cx) {
-    if (s.machine) {
-      this.error = "Remote session deletion is disabled";
-      cx.notify();
+    if (
+      s.machine ||
+      this.actionKey ||
+      this.currentKey === sessionKey(s) ||
+      findOpen(s, terminals()) ||
+      !s.capabilities?.delete
+    )
       return;
-    }
     const key = sessionKey(s);
-    if ((s.cli !== "traex" && !s.path) || this.currentKey === `${s.cli}:${s.id}` || this.actionKey) return;
     if (this.pendingDelete?.key !== key) {
       const pending = { key };
       this.pendingDelete = pending;
@@ -318,276 +388,510 @@ export default class Sessions extends View {
       cx.notify();
       return;
     }
-
     this.pendingDelete = null;
     this.manageSession(s, "delete", cx);
   }
-
-  manageSession(s, action, cx) {
-    const context = activeSpaceContext();
-    if (s.machine || context.machine || this.actionKey || this.currentKey === `${s.cli}:${s.id}`) return;
-    if (!context.id || (s.machine ?? null) !== context.machine) return;
-    if (action !== "delete" && s.cli !== "traex") return;
+  manageSession(s, action, cx, title = "") {
+    if (this.actionKey) return;
+    if (
+      ["delete", "archive", "unarchive"].includes(action) &&
+      (s.machine ||
+        findOpen(s, terminals()) ||
+        this.currentKey === sessionKey(s))
+    )
+      return;
+    const context = { ...this.context(), machine: s.machine ?? null };
     const key = sessionKey(s);
     this.actionKey = key;
     this.actionError = null;
-    this.scanGeneration += 1;
+    this.scanGeneration++;
     cx.spawn(async (cx) => {
       try {
-        const script = appHome() + "/mods/sessions/scan.py";
-        const r = await exec(
-          "sh",
-          ["-c", 'exec python3 "$1" "$2" "$3" "$4"', "sessions", script, `--${action}`, s.cli, s.cli === "traex" ? s.id : s.path],
-          { timeout: 30000 },
+        await this.backend.request(
+          context,
+          { op: "mutate", agent: s.cli, id: s.id, action, title },
+          cx,
         );
-        if (r.code !== 0) throw new Error(r.stderr || `会话操作退出码 ${r.code}`);
-        this.scanGeneration += 1;
-        if (context.id === activeSpaceContext().id) {
-          this.sessions = this.sessions.filter((item) => sessionKey(item) !== key);
-          this.refresh(cx);
+        this.scanGeneration++;
+        if (contextKey(context) === contextKey(this.context())) {
+          this.sessions = [];
+          this.at = 0;
+          this.rename = null;
+          this.refresh(cx, ["delete", "archive", "unarchive"].includes(action));
         }
-      } catch (error) {
-        this.actionError = `会话操作失败：${String(error)}`;
+      } catch (e) {
+        this.actionError = String(e);
       } finally {
         this.actionKey = null;
         cx.notify();
       }
     });
   }
+  startRename(s, cx) {
+    this.rename = { session: s, context: this.context() };
+    this.renameInput.set_value(s.title);
+    this.renameInput.focus();
+    cx.notify();
+  }
+  saveRename(cx) {
+    if (this.rename)
+      this.manageSession(
+        this.rename.session,
+        "rename",
+        cx,
+        this.renameInput.value().trim(),
+      );
+  }
+  startFork(s, to, cx) {
+    if (this.actionKey) return;
+    const fork = {
+      session: s,
+      to,
+      context: { ...this.context(), machine: s.machine ?? null },
+      operationId: uuid(),
+      preview: null,
+      result: null,
+      busy: true,
+    };
+    this.fork = fork;
+    this.actionError = null;
+    cx.spawn(async (cx) => {
+      try {
+        fork.preview = await this.backend.request(
+          fork.context,
+          { op: "fork", agent: s.cli, id: s.id, to, dry_run: true },
+          cx,
+        );
+      } catch (e) {
+        this.actionError = String(e);
+      } finally {
+        fork.busy = false;
+        cx.notify();
+      }
+    });
+  }
+  performFork(cx) {
+    const fork = this.fork;
+    if (!fork || fork.busy || !fork.preview) return;
+    fork.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        fork.result ??= await this.backend.request(
+          fork.context,
+          {
+            op: "fork",
+            agent: fork.session.cli,
+            id: fork.session.id,
+            to: fork.to,
+            dry_run: false,
+            operation_id: fork.operationId,
+          },
+          cx,
+        );
+        const data = fork.result,
+          raw = data.session;
+        const argv = data.launch_command.map(String);
+        if (argv[0] === "codex" && !argv.includes("--no-daemon"))
+          argv.splice(1, 0, "--no-daemon");
+        const target = {
+          ...(raw ?? fork.session),
+          cli: fork.to,
+          machine: fork.context.machine,
+          cwd: data.cwd,
+          title: raw?.title ?? fork.session.title,
+          id: raw?.id ?? fork.operationId,
+        };
+        await this.launch(target, argv, cx, { fork: true });
+        this.fork = null;
+        this.scanGeneration++;
+        this.refresh(cx, true);
+      } catch (e) {
+        this.actionError = `Fork 未完成：${e}。重试沿用同一操作 ID。`;
+      } finally {
+        fork.busy = false;
+        cx.notify();
+      }
+    });
+  }
+  copy(s, cx) {
+    cx.write_to_clipboard(shellJoin(resumeArgv(s)));
+  }
+  onKey(e, cx) {
+    const k = e.key,
+      m = e.modifiers ?? {},
+      s = this.selected();
+    if (m.control && !m.platform && !m.alt) {
+      if (k === "t" && s) this.manageSession(s, s.pinned ? "unpin" : "pin", cx);
+      else if (k === "r" && s) this.startRename(s, cx);
+      else if (k === "x" && s)
+        this.manageSession(s, s.hidden ? "unhide" : "hide", cx);
+      else if (k === "y" && s) this.copy(s, cx);
+      else if (k === "s") {
+        this.scope = this.scope === "space" ? "all" : "space";
+        this.changed(cx);
+      } else if (k === "f" && s?.capabilities?.fork?.length)
+        this.startFork(s, s.capabilities.fork[0], cx);
+      else if (k === "o") this.menu = !this.menu;
+      else return;
+    } else if (k === "down")
+      this.at = Math.min(this.at + 1, Math.max(0, this.sessions.length - 1));
+    else if (k === "up") this.at = Math.max(0, this.at - 1);
+    else if (k === "tab") {
+      const list = ["all", ...this.providers];
+      this.cli =
+        list[
+          (list.indexOf(this.cli) + (m.shift ? -1 : 1) + list.length) %
+            list.length
+        ];
+      this.changed(cx);
+    } else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
 
-  btn(label, t, fn) {
+  btn(label, t, fn, selected = false) {
     return div()
-      .px(8)
+      .px(7)
       .h(24)
-      .rounded(6)
-      .text_size(12)
+      .rounded(5)
+      .text_size(11)
       .cursor_pointer()
       .items_center()
-      .bg(t.raised)
-      .border_1()
-      .border_color(t.border)
+      .bg(selected ? t.selected : t.raised)
       .text_color(t.foreground)
       .on_click((_e, cx) => {
-        // 行本身也支持点击恢复；阻止按钮点击继续冒泡，避免一次操作开两个 tab。
         cx.stop_propagation();
         fn(cx);
       })
       .child(label);
   }
-
   header(t, context) {
-    const scope = this.scope ?? "space";
+    const change = (fn) => (cx) => {
+      fn();
+      this.changed(cx);
+    };
     return v_flex()
       .px(12)
       .py(10)
-      .gap(8)
-      .border_b(1)
-      .border_color(t.border)
-      .child(
-        h_flex()
-          .items_center()
-          .gap(8)
-          .child(div().font_semibold().text_size(14).child("Sessions"))
-          .child(div().flex_1())
-          .child(this.btn(this.showArchived ? "返回会话" : "TRAE 归档", t, (cx) => {
-            this.showArchived = !this.showArchived;
-            this.cli = this.showArchived ? "traex" : "all";
-            this.pendingDelete = null;
-            this.actionError = null;
-            this.scanGeneration += 1;
-            this.sessions = [];
-            this.updated = 0;
-            this.refresh(cx);
-            cx.notify();
-          }))
-          .child(div().text_size(11).text_color(t.dim).child(this.loading ? "刷新中…" : ""))
-          .child(this.btn("刷新", t, (cx) => {
-            this.refresh(cx);
-            this.refreshCurrent(cx);
-          })),
-      )
+      .gap(7)
       .child(
         h_flex()
           .gap(6)
-          .children(
-            [
-              ["space", `当前 Space · ${context.name}`],
-              ["all", "当前 Host 全部项目"],
-            ].map(([key, label]) => {
-              const on = scope === key;
-              return div()
-                .px(10)
-                .h(24)
-                .rounded(12)
-                .text_size(12)
-                .cursor_pointer()
-                .items_center()
-                .bg(on ? t.accent : t.raised)
-                .text_color(on ? t.accent_foreground : t.muted)
-                .on_click((_e, cx) => {
-                  this.scope = key;
-                  cx.notify();
-                })
-                .child(label);
-            }),
+          .items_center()
+          .child(div().font_semibold().child("Sessions"))
+          .child(div().flex_1())
+          .child(this.btn("选择目录会话", t, (cx) => this.continueHere(cx)))
+          .child(this.btn("刷新", t, (cx) => this.refresh(cx, true)))
+          .child(
+            this.btn(
+              this.showArchived ? "返回会话" : "TRAE 归档",
+              t,
+              change(() => {
+                this.showArchived = !this.showArchived;
+                this.cli = this.showArchived ? "traex" : "all";
+              }),
+            ),
+          )
+          .child(
+            this.btn(
+              this.showHidden ? "含隐藏" : "显示隐藏",
+              t,
+              change(() => (this.showHidden = !this.showHidden)),
+              this.showHidden,
+            ),
           ),
       )
       .child(
         h_flex()
           .gap(6)
-          .children(
-            ["all", ...CLIS].map((k) => {
-              const on = this.cli === k;
-              const label = k === "all" ? "全部 CLI" : (CLI_META[k]?.label ?? k);
-              return div()
-                .px(10)
-                .h(24)
-                .rounded(12)
-                .text_size(12)
-                .cursor_pointer()
-                .items_center()
-                .bg(on ? t.accent : t.raised)
-                .text_color(on ? t.accent_foreground : t.muted)
-                .on_click((_e, cx) => {
-                  this.cli = k;
-                  cx.notify();
-                })
-                .child(label);
+          .child(
+            this.btn(
+              `当前 Space · ${context.name}`,
+              t,
+              change(() => (this.scope = "space")),
+              this.scope === "space",
+            ),
+          )
+          .child(
+            this.btn(
+              `当前 Host · ${context.machine ?? "本机"}`,
+              t,
+              change(() => (this.scope = "all")),
+              this.scope === "all",
+            ),
+          )
+          .child(
+            this.btn(CLI_META[this.cli] ?? "全部 CLI", t, (cx) => {
+              const all = ["all", ...this.providers];
+              this.cli = all[(all.indexOf(this.cli) + 1) % all.length];
+              this.changed(cx);
             }),
+          ),
+      )
+      .child(Input.new(this.query).w_full());
+  }
+  toolbar(t, s) {
+    if (!s) return div();
+    const items = [
+      this.btn(s.pinned ? "取消置顶" : "置顶", t, (cx) =>
+        this.manageSession(s, s.pinned ? "unpin" : "pin", cx),
+      ),
+      this.btn("重命名", t, (cx) => this.startRename(s, cx)),
+      this.btn(s.hidden ? "取消隐藏" : "隐藏", t, (cx) =>
+        this.manageSession(s, s.hidden ? "unhide" : "hide", cx),
+      ),
+      this.btn("复制命令", t, (cx) => this.copy(s, cx)),
+    ];
+    if (s.capabilities?.archive && !s.machine && !findOpen(s, terminals()))
+      items.push(
+        this.btn(s.archived ? "取消归档" : "归档", t, (cx) =>
+          this.manageSession(s, s.archived ? "unarchive" : "archive", cx),
+        ),
+      );
+    if (s.capabilities?.delete && !s.machine && !findOpen(s, terminals()))
+      items.push(
+        this.btn(
+          this.pendingDelete?.key === sessionKey(s)
+            ? s.cli === "traex"
+              ? "确认永久删除"
+              : "确认回收"
+            : "删除",
+          t,
+          (cx) => this.requestDelete(s, cx),
+        ),
+      );
+    return v_flex()
+      .px(12)
+      .gap(5)
+      .child(h_flex().gap(5).children(items))
+      .child(
+        h_flex()
+          .gap(5)
+          .children(
+            (s.capabilities?.fork ?? []).map((to) =>
+              this.btn(`Fork → ${CLI_META[to] ?? to}`, t, (cx) =>
+                this.startFork(s, to, cx),
+              ),
+            ),
+          ),
+      );
+  }
+  row(s, i, t) {
+    const open = findOpen(s, terminals()),
+      selected = i === this.at,
+      current = this.currentKey === sessionKey(s);
+    return h_flex()
+      .h(48)
+      .px(8)
+      .gap(7)
+      .items_center()
+      .rounded(6)
+      .bg(selected ? t.selected : t.surface)
+      .child(
+        div()
+          .w(65)
+          .text_size(11)
+          .child(`${s.pinned ? "★ " : ""}${CLI_META[s.cli] ?? s.cli}`),
+      )
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .child(div().truncate().child(s.title))
+          .child(
+            div()
+              .truncate()
+              .text_size(10)
+              .text_color(t.dim)
+              .child(`${s.cwd} · ${time(s)}`),
           ),
       )
       .child(
         div()
-          .px(10)
-          .h(30)
-          .rounded(8)
-          .bg(t.raised)
-          .border_1()
-          .border_color(t.border)
-          .items_center()
-          .child(Textarea.new(this.query).w_full()),
-      );
-  }
-
-  row(s, t) {
-    const meta = CLI_META[s.cli] ?? { label: s.cli };
-    const isCurrent = this.currentKey === `${s.cli}:${s.id}`;
-    const kids = [
-      div().w(3).h(22).rounded(2).flex_none().bg(isCurrent ? t.accent : t.surface),
-      div()
-        .px(7)
-        .h(20)
-        .rounded(5)
-        .text_size(11)
-        .items_center()
-        .flex_none()
-        .bg(t.raised)
-        .border_1()
-        .border_color(t.border)
-        .text_color(t.muted)
-        .child(meta.label),
-      v_flex()
-        .flex_1()
-        .min_w(0)
-        .gap(2)
-        .child(div().truncate().font_semibold().child(s.title.replace(/\n/g, " ")))
-        .child(div().truncate().text_size(11).text_color(t.dim).child(s.cwd || "—")),
-      div().text_size(11).text_color(t.dim).flex_none().w(58).text_right().child(fmtTime(s.mtime)),
-    ];
-    if (meta.resume && !s.archived) kids.push(this.btn("恢复", t, (cx) => this.resume(s, cx)));
-    kids.push(this.btn(s.machine ? "终端" : "打开", t, (cx) => this.openFolder(s, cx)));
-    if (!s.machine && (s.cli === "traex" || s.path) && this.currentKey !== `${s.cli}:${s.id}`) {
-      const key = sessionKey(s);
-      if (s.cli === "traex") kids.push(this.btn(s.archived ? "取消归档" : "归档", t, (cx) => this.manageSession(s, s.archived ? "unarchive" : "archive", cx)));
-      const deleteLabel =
-        this.actionKey === key ? "处理中…" : this.pendingDelete?.key === key ? (s.cli === "traex" ? "确认永久删除" : "确认删除") : "删除";
-      kids.push(this.btn(deleteLabel, t, (cx) => this.requestDelete(s, cx)));
-    }
-    return h_flex()
-      .h(46)
-      .flex_none()
-      .px(8)
-      .gap(8)
-      .items_center()
-      .rounded(8)
-      .cursor_pointer()
-      .bg(isCurrent ? t.selected : t.surface)
-      .children(kids)
+          .text_size(10)
+          .child(current ? "当前" : open ? "已打开" : ""),
+      )
+      .child(
+        this.btn(
+          s.archived || !s.capabilities?.resume
+            ? "目录"
+            : open
+              ? "跳转"
+              : "恢复",
+          t,
+          (cx) =>
+            s.archived || !s.capabilities?.resume
+              ? this.openFolder(s, cx)
+              : this.resume(s, cx),
+        ),
+      )
+      .child(
+        this.btn(s.machine ? "终端" : "打开", t, (cx) =>
+          this.openFolder(s, cx),
+        ),
+      )
       .on_click((_e, cx) => {
-        if (CLI_META[s.cli]?.resume) this.resume(s, cx);
+        this.at = i;
+        this.rename = null;
+        this.fork = null;
+        cx.notify();
       });
   }
-
-  footer(t, rows, context) {
-    const scope = this.scope ?? "space";
-    const kids = [
-      div()
-        .text_size(11)
-        .text_color(t.dim)
-        .child(
-          `${rows.length} / ${this.sessions.length} 个会话` +
-            (scope === "space" ? ` · ${context.name}` : " · 当前 Host 全部项目") +
-            (context.machine ? ` · ${context.machine}` : "") +
-            (this.updated ? ` · 更新于 ${fmtTime(Math.floor(this.updated / 1000))}` : ""),
-        ),
-    ];
-    if (this.currentKey) kids.push(div().text_size(11).text_color(t.accent).child("● 当前 tab 的会话已高亮"));
-    return h_flex().px(12).py(8).border_t(1).border_color(t.border).gap(8).items_center().children(kids);
-  }
-
   render(cx) {
-    // 自愈：实例被复用/隐藏时定时器可能不触发，渲染时发现列表为空且
-    // 不在加载中，就补一次拉取（refresh 内部有 loading 防重入）。
-    if (!this.updated && !this.sessions.length && !this.loading && !this.error) this.refresh(cx);
-    const t = theme();
-    const context = activeSpaceContext();
-    const nextContextKey = JSON.stringify({ id: context.id, machine: context.machine, roots: context.roots });
-    if (nextContextKey !== this.contextKey) {
-      this.contextKey = nextContextKey;
-      this.scanGeneration += 1;
-      this.sessions = [];
-      this.updated = 0;
+    const t = theme(),
+      context = this.context(),
+      next = contextKey(context);
+    if (next !== this.contextKey) {
+      this.contextKey = next;
+      this.focusGeneration++;
       this.currentKey = null;
       this.error = null;
-      this.actionError = null;
-      this.refresh(cx);
+      this.updated = 0;
+      this.rename = null;
+      this.fork = null;
+      this.changed(cx);
+      this.refresh(cx, true);
       this.refreshCurrent(cx);
     }
-    const rows = this.filtered(context);
-    // popup 的 overlay.height 是上限，不会给 flex 子元素一个确定高度。
-    // 若这里只用 flex_1，列表会在自然尺寸布局中收缩为 0；与内置 picker
-    // 一样给滚动区显式高度，再由 popup 的最大高度约束整体尺寸。
-    const listHeight = Math.min(460, Math.max(96, rows.length * 46 + 12));
+    const start = Math.floor(this.at / 10) * 10,
+      rows = this.sessions.slice(start, start + 10),
+      selected = this.selected();
+    const extra = [];
+    if (this.error)
+      extra.push(
+        div().p(8).text_size(11).text_color(t.muted).child(this.error),
+      );
+    if (this.actionError)
+      extra.push(
+        div().p(8).text_size(11).text_color(t.muted).child(this.actionError),
+      );
+    if (this.rename)
+      extra.push(
+        h_flex()
+          .px(12)
+          .gap(6)
+          .child(Input.new(this.renameInput).flex_1())
+          .child(this.btn("保存名称", t, (cx) => this.saveRename(cx)))
+          .child(
+            this.btn("取消", t, (cx) => {
+              this.rename = null;
+              this.query.focus();
+              cx.notify();
+            }),
+          ),
+      );
+    if (this.fork) {
+      const f = this.fork,
+        p = f.result ?? f.preview;
+      extra.push(
+        v_flex()
+          .px(12)
+          .gap(5)
+          .child(
+            div()
+              .text_size(11)
+              .child(
+                `${f.session.cli} → ${f.to} · ${p?.mode ?? "检查中"} · ${(p?.warnings ?? []).join("; ")}`,
+              ),
+          )
+          .child(
+            div()
+              .text_size(10)
+              .child(p ? shellJoin(p.launch_command ?? []) : "读取 Fork 方案…"),
+          )
+          .child(
+            h_flex()
+              .gap(6)
+              .child(
+                this.btn(
+                  f.busy
+                    ? "处理中…"
+                    : f.result
+                      ? "重试打开 Fork"
+                      : "创建并打开 Fork",
+                  t,
+                  (cx) => this.performFork(cx),
+                ),
+              )
+              .child(
+                this.btn("关闭方案", t, (cx) => {
+                  if (!f.busy) {
+                    this.fork = null;
+                    cx.notify();
+                  }
+                }),
+              ),
+          ),
+      );
+    }
     return v_flex()
       .id(this.uid)
       .w_full()
       .min_h(0)
       .bg(t.surface)
       .text_color(t.foreground)
-      .text_size(13)
+      .text_size(12)
+      .on_key_down((e, cx) => this.onKey(e, cx))
       .child(this.header(t, context))
+      .children(extra)
       .child(
         v_flex()
-          .h(listHeight)
-          .min_h(0)
+          .h(Math.min(480, Math.max(96, rows.length * 48 + 12)))
           .overflow_y_scrollbar()
           .p(6)
-          .children([
-            ...(this.actionError
-              ? [div().p(8).text_size(12).text_color(t.muted).child(this.actionError)]
-              : []),
-            ...(this.error
-              ? [div().p(8).text_size(12).text_color(t.muted).child(`加载失败：${this.error}`)]
-              : []),
-            ...(!this.error && !rows.length
-              ? [
-                  div().p(8).text_size(12).text_color(t.dim).child(this.loading ? "加载会话历史…" : "没有找到会话"),
-                  div().p(8).text_size(11).text_color(t.dim).child("需要 python3；只列出最近 90 天的会话"),
-                ]
-              : []),
-            ...rows.map((s) => this.row(s, t)),
-          ]),
+          .children(
+            rows.length
+              ? rows.map((s, i) => this.row(s, start + i, t))
+              : [
+                  div()
+                    .p(8)
+                    .text_color(t.dim)
+                    .child(
+                      this.loading
+                        ? "读取会话…"
+                        : this.error
+                          ? "请检查目标机器上的 herdr-sessions 安装"
+                          : "没有找到会话",
+                    ),
+                ],
+          ),
       )
-      .child(this.footer(t, rows, context));
+      .child(this.menu ? this.toolbar(t, selected) : div())
+      .child(
+        h_flex()
+          .px(12)
+          .py(8)
+          .gap(6)
+          .items_center()
+          .child(
+            div()
+              .flex_1()
+              .text_size(10)
+              .text_color(t.dim)
+              .child(
+                `${this.sessions.length} / ${this.total} · ${context.machine ?? "本机"}${this.loading ? " · 读取中" : ""}`,
+              ),
+          )
+          .child(
+            this.btn("上一组", t, (cx) => {
+              this.at = Math.max(0, start - 10);
+              cx.notify();
+            }),
+          )
+          .child(
+            this.btn("下一组", t, (cx) => {
+              this.at = Math.min(
+                start + 10,
+                Math.max(0, this.sessions.length - 1),
+              );
+              cx.notify();
+            }),
+          )
+          .children(
+            this.nextOffset != null
+              ? [this.btn("加载更多", t, (cx) => this.refresh(cx, false, true))]
+              : [],
+          ),
+      );
   }
 }

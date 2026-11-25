@@ -105,11 +105,11 @@ release 默认位于 `${XDG_DATA_HOME:-$HOME/.local/share}/herdr-flow/releases`�
 
 ### 自定义 mods
 
-- [emacs-files](config/herdr-mod/emacs-files/README.md)：保留 Files 目录树；普通文件单击通过安全 argv 调用 `emacsclient --no-wait -- <absolute-path>`。配套 [emacs-main layout](config/herdr-layout/README.md) 不会修改会被 Herdr 启动覆盖的内置 Files mod。
-- [quick-commands](config/herdr-mod/quick-commands/README.md)：与 Files、Changes 同级的命令检索和 CRUD 面板；顶部入口固定排列为 `+`、`Quick Commands`、`Files`、`Changes`。Shell 命令新建 terminal 执行，Agent 命令用对应 CLI 新建 tab 并注入保存的提示词。
-- [agent-addresses](config/herdr-mod/agent-addresses/README.md)：Sidebar Agents 列表，保留原有交互并在名称前显示对应 Core terminal address（如 `t5`、`t7`、`t1h`）。
-- [emacs-review](config/herdr-mod/emacs-review/README.md)：历史兼容模块；不嵌入 Changes 面板。当前项目 Review 由 Emacs 在普通文件 buffer 中结合 `diff-hl` 独立创建、恢复并直接发送给 agent。
-- [sessions](config/herdr-mod/sessions/README.md)：会话历史面板，支持搜索、CLI 过滤、当前 tab 会话高亮、一键恢复（`claude --resume` / `codex resume`）和打开项目目录。
+功能目录、入口、远端适配、部署依赖及当前 review 结论见
+[config/herdr-mod/README.md](config/herdr-mod/README.md)。
+
+文件打开统一交给本机 Emacs，远端通过 TRAMP；选中路径右键支持跨行文本。
+Sessions 与 Continue 共用目标机器上的 Rust helper。远端 Markdown 快照模块已移除。
 
 打开会话面板：`herdr-app do pane.split '{"direction":"right","mod":"sessions"}'`。
 

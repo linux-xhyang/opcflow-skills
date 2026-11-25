@@ -20,6 +20,7 @@ Herdr -> emacsclient --no-wait --eval
 Emacs 自己负责按项目创建或恢复 durable Review、在普通项目文件 buffer 中结合
 `diff-hl` 遍历变更、维护 Finding overlays，并在 Finish 时直接通过 `hc` 发送。
 Herdr 重启、切 layout、隐藏面板或退出都不会中断已经开始的 Review。
+客户端显式设置连接 timeout 与 false 备用编辑器，现有 server 不可用时直接报错，保持与文件打开入口相同的实例复用策略。
 
 `main.js` 中仍保留 `request@1/result@1/cancel@1` mailbox 的读取和发送逻辑，
 只用于完成升级前已经存在的历史 session。`Open Review` 不会创建

@@ -171,6 +171,18 @@ link_path() {
 step "部署 Herdr mods"
 printf '    源:   %s\n    目标: %s\n' "$MODS_SRC" "$MODS_DST"
 if [ -d "$MODS_SRC" ]; then
+  retired_markdown_mod="$MODS_DST/remote-markdown-link"
+  if [ -L "$retired_markdown_mod" ] && [ "$(readlink "$retired_markdown_mod")" = "$MODS_SRC/remote-markdown-link" ]; then
+    do_rm "$retired_markdown_mod"
+    done_ "移除已退役的 remote-markdown-link 链接"
+  fi
+  if [ -f "$MODS_SRC/emacs-terminal-link/sync-editor.sh" ]; then
+    if [ "$DRY_RUN" -eq 0 ]; then
+      sh "$MODS_SRC/emacs-terminal-link/sync-editor.sh"
+    else
+      printf '    同步 Files 的共享 Emacs 策略包\n'
+    fi
+  fi
   [ -d "$MODS_DST" ] || do_mkdir "$MODS_DST"
   for src in "$MODS_SRC"/*/; do
     [ -d "$src" ] || continue

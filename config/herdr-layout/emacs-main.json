@@ -1,6 +1,10 @@
 {
   "id": "root",
   "type": "row",
+  "terminal_menu": "emacs-terminal-menu",
+  "link_handlers": [
+    "emacs-terminal-link"
+  ],
   "titlebar": "none",
   "traffic_lights": [
     12,

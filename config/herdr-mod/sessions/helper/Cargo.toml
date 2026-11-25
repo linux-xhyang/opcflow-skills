@@ -1,0 +1,24 @@
+[package]
+name = "herdr-sessions"
+version = "0.1.2"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+hopback = { git = "https://github.com/avgvi/hopback", rev = "a9e57b60388512bd53329a9ecb9e39fc665aa24a" }
+libc = "0.2"
+nucleo-matcher = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true

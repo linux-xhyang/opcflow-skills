@@ -246,6 +246,8 @@ export default class EmacsReview extends View {
         if (contextKey(capturedContext) !== this.contextKey) throw new Error("Project context changed before review started");
         const launched = await exec("emacsclient", [
           "--no-wait",
+          "--timeout=3",
+          "--alternate-editor=/usr/bin/false",
           "--eval",
           emacsStartProjectExpression({
             root,

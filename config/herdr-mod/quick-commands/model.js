@@ -2,6 +2,17 @@ export const STORE_KEY = "opcflow.quick-commands@1";
 export const STORE_SCHEMA = "opcflow.quick-commands/store@2";
 export const LEGACY_STORE_SCHEMA = "opcflow.quick-commands/store@1";
 export const COMMAND_TYPES = Object.freeze(["shell", "agent"]);
+export function commandContext(spaceList, paneList, focus) {
+  const space = spaceList.find(candidate => candidate.active);
+  const on = space?.machine ?? null;
+  const pane = focus?.pane ? paneList.find(candidate => candidate.pane === focus.pane) : null;
+  const focusHost = focus?.pane === null
+    ? (focus.terminal?.includes("/") ? focus.terminal.split("/")[0] : null) : on;
+  // tab.new runs on its Space's machine. A cross-host peek/layout terminal
+  // cannot supply its remote cwd or agent lookup to a tab in this Space.
+  const folder = focusHost === on ? pane?.cwd || focus?.cwd || space?.folder : space?.folder;
+  return {space: space?.id ?? null, folder: folder || null, on};
+}
 const MAX_COMMANDS = 200;
 const MAX_NAME = 120;
 const MAX_BODY = 16000;
