@@ -11,20 +11,21 @@ skills 由专用脚本部署；`deploy-herdr.sh` 分别管理 Herdr app 配置�
 | 路径 | 内容 |
 | --- | --- |
 | [`skills/`](skills) | 本仓库维护的通用 skills。 |
-| [`deploy-skills.sh`](deploy-skills.sh) | 将 skills 部署到通用目录，并按需桥接 Claude Code。 |
+| [`deploy-skills.sh`](deploy-skills.sh) | 将 skills 部署到通用目录，并桥接 TRAE 与 Claude Code。 |
 | [`deploy-third-party.sh`](deploy-third-party.sh) | 安装和桥接指定的第三方 skills。 |
 
 ### 部署
 
 ```bash
-./deploy-skills.sh             # 部署仓库 skills 与 Claude Code 桥接
+./deploy-skills.sh             # 部署仓库 skills 与 TRAE/Claude Code 桥接
 ./deploy-skills.sh --dry-run   # 预览 skill deploy
 ./deploy-skills.sh --no-claude # 不创建 Claude Code 桥接
 ```
 
 部署会把 `skills/*` 软链接到 `~/.agents/skills`（可用 `SKILLS_DIR` 覆盖），
-并默认在 `~/.claude/skills` 创建桥接链接。脚本幂等；遇到非本仓库管理的同名
-文件或目录会跳过并告警，不会覆盖用户内容。
+再分别在 `~/.trae/skills` 与 `~/.claude/skills` 创建桥接链接；TRAE 目录可用
+`TRAE_SKILLS_DIR` 覆盖。脚本幂等；遇到非本仓库管理的同名文件或目录会跳过并
+告警，不会覆盖用户内容。
 
 ### 第三方 skills
 
@@ -51,6 +52,7 @@ skills 由专用脚本部署；`deploy-herdr.sh` 分别管理 Herdr app 配置�
 | [`config/herdr-layout/`](config/herdr-layout) | `emacs-main` 等布局配置。 |
 | [`config/herdr-app/`](config/herdr-app) | 应用快捷键配置。 |
 | [`config/herdr-core/`](config/herdr-core) | 随 `herdr-flow` release 发布的受管 Herdr 原生角色模板源。 |
+| [`config/herdr-core/generic-templates/`](config/herdr-core/generic-templates) | 轻量编排器使用的 `dev`、`review`、`test` 通用模板源。 |
 | [`config/herdr-flow/`](config/herdr-flow) | portable Bug Workflow、schema、Project Profile 与 TRAE 默认配置。 |
 | [`deploy-herdr.sh`](deploy-herdr.sh) | 独立部署 Herdr 配置。 |
 
@@ -72,9 +74,12 @@ skills 由专用脚本部署；`deploy-herdr.sh` 分别管理 Herdr app 配置�
 | `deploy-herdr.sh` | `config/herdr-layout/*.json` | 软链接到 `~/.config/herdr-app/layouts` |
 | `deploy-herdr.sh` | `config/herdr-app/keys.json` | 增量合并，保留已有快捷键与冲突项 |
 | `deploy-herdr.sh` | `config/herdr-app/programs.json` | 增量合并到 `~/.config/herdr-app/programs.json`，注册自定义 agent/program |
+| `deploy-herdr.sh` | `config/herdr-core/generic-templates/*.md` | 软链接到 `~/.config/herdr-core/templates`；仅安全接管内容完全相同的普通文件 |
 | `deploy-herdr.sh` | `herdr-flow` release 与 `config/herdr-core` | 离线构建不可变 release；逐文件管理模板，并在最后原子切换 `current` |
 
-脚本不会再把 `config/herdr-core` 整目录覆盖到用户配置。事务 preflight 会拒绝
+通用模板与正式 `bug-*` 模板分开管理：前者供轻量 skill 使用，后者仍保持恰好
+五个 provider-neutral 角色并进入事务 release。脚本不会再把 `config/herdr-core`
+整目录覆盖到用户配置。内容不同的同名通用模板会保留并告警；事务 preflight 会拒绝
 不受管的同名文件、用户已经编辑的受管模板、路径逃逸、权限异常、不支持的平台或
 解释器，以及未显式允许的 dirty 输入。`--dry-run` 执行完整只读 preflight，
 不会留下 lock、journal、backup、release 或模板写入。
@@ -114,6 +119,13 @@ Sessions 与 Continue 共用目标机器上的 Rust helper。远端 Markdown 快
 打开会话面板：`herdr-app do pane.split '{"direction":"right","mod":"sessions"}'`。
 
 ## Herdr Workflow
+
+`herdr-flow-simple-orchestrator` 的共享模型策略支持本轮/角色覆盖和已有会话原地换模。
+角色池按 Coordinator 线程、Workspace、逻辑角色跨 run 复用，追加任务统一通过
+`opc-agent-model task` 投递；busy 等待，完成 run 后保留角色。
+公共工具与 generic templates 可独立部署：`./deploy-herdr.sh --models-only`。
+配置、命令和实际模块框架见
+[共享 Agent 模型策略使用说明](docs/herdr-flow/SHARED_AGENT_MODEL_POLICY.md)。
 
 ### 目录
 

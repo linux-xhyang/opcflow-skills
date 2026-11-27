@@ -12,6 +12,7 @@ usage() {
   -n, --dry-run     只预览，不修改文件或切换 layout
   --allow-dirty     显式部署带独立身份的 development release
   --no-switch       部署后不切换到 emacs-main layout
+  --models-only     仅部署共享模型工具、策略与 generic templates
   rollback TARGET   回滚到精确 retained receipt 或 release
   recover --complete OPERATION_ID
   recover --rollback OPERATION_ID
@@ -29,12 +30,14 @@ usage() {
   Herdr mods        ${HERDR_MODS_DIR:-<Herdr app>/mods}
   Herdr layouts     ${HERDR_LAYOUTS_DIR:-<Herdr app>/layouts}
   Herdr core        ${HERDR_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/herdr-core}
+  Generic templates ${HERDR_TEMPLATES_DIR:-<Herdr core>/templates}
 EOF
 }
 
 DRY_RUN=0
 NO_SWITCH=0
 ALLOW_DIRTY=0
+MODELS_ONLY=0
 FLOW_ACTION=apply
 FLOW_ARGUMENT_1=
 FLOW_ARGUMENT_2=
@@ -84,6 +87,7 @@ while [ "$#" -gt 0 ]; do
     -n|--dry-run) DRY_RUN=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
     --no-switch)  NO_SWITCH=1 ;;
+    --models-only) MODELS_ONLY=1 ;;
     -h|--help)    usage; exit 0 ;;
     *)            printf '未知参数: %s\n\n' "$1" >&2; usage >&2; exit 1 ;;
   esac
@@ -94,12 +98,17 @@ REPO_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODS_SRC="$REPO_DIR/config/herdr-mod"
 LAYOUTS_SRC="$REPO_DIR/config/herdr-layout"
 HERDR_APP_SRC="$REPO_DIR/config/herdr-app"
+GENERIC_TEMPLATES_SRC="$REPO_DIR/config/herdr-core/generic-templates"
 
 HERDR_APP_DST="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 MODS_DST="${HERDR_MODS_DIR:-$HERDR_APP_DST/mods}"
 LAYOUTS_DST="${HERDR_LAYOUTS_DIR:-$HERDR_APP_DST/layouts}"
 HERDR_KEYS_DST="${HERDR_KEYS_FILE:-$HERDR_APP_DST/keys.json}"
 HERDR_PROGRAMS_DST="${HERDR_PROGRAMS_FILE:-$HERDR_APP_DST/programs.json}"
+HERDR_CORE_DST="${HERDR_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core}"
+GENERIC_TEMPLATES_DST="${HERDR_TEMPLATES_DIR:-$HERDR_CORE_DST/templates}"
+MODEL_POLICY_DST="${OPCFLOW_MODEL_POLICY_DST:-${XDG_CONFIG_HOME:-$HOME/.config}/opcflow/agent-model-policy.toml}"
+MODEL_BIN_DIR="${OPCFLOW_MODEL_BIN_DIR:-$HOME/.local/bin}"
 
 step() { printf '\n==> %s\n' "$*"; }
 done_() { printf '    [ok]   %s\n' "$*"; }
@@ -143,7 +152,7 @@ if [ "$ALLOW_DIRTY" -eq 1 ]; then
   flow_apply_arguments="--allow-dirty"
 fi
 
-if [ "$DRY_RUN" -eq 0 ]; then
+if [ "$DRY_RUN" -eq 0 ] && [ "$MODELS_ONLY" -eq 0 ]; then
   step "herdr-flow 只读 preflight"
   # shellcheck disable=SC2086
   flow_cli apply --repository "$REPO_DIR" --dry-run $flow_apply_arguments --json
@@ -167,6 +176,102 @@ link_path() {
     done_ "$label -> $dst"
   fi
 }
+
+link_file_path() {
+  local target="$1" dst="$2" label="$3"
+  if [ -L "$dst" ]; then
+    if [ "$(readlink "$dst")" = "$target" ]; then
+      skip_ "$label 已链接"
+      return
+    fi
+    do_rm "$dst"
+    do_ln "$target" "$dst"
+    done_ "$label 重新链接 -> $dst"
+  elif [ -f "$dst" ] && cmp -s "$target" "$dst"; then
+    do_rm "$dst"
+    do_ln "$target" "$dst"
+    done_ "$label 接管相同内容 -> $dst"
+  elif [ -e "$dst" ]; then
+    warn "跳过 $label：目标已存在且内容不同或不是普通文件（$dst）"
+  else
+    do_ln "$target" "$dst"
+    done_ "$label -> $dst"
+  fi
+}
+
+generic_template_matches() {
+  python3 - "$1" "$2" "$3" <<'PY'
+from pathlib import Path
+import sys
+source, destination, name = sys.argv[1:]
+roles = {'dev': 'developer', 'review': 'reviewer', 'test': 'tester'}
+legacy = {'dev': "zsh -ic 'exec traex --model GPT-5.6-Sol'",
+          'review': "zsh -ic 'exec traex --model GPT-6.2-Sol'",
+          'test': "zsh -ic 'exec traex'"}
+if name not in roles:
+    raise SystemExit(1)
+text = Path(source).read_text()
+old = text.replace("command: zsh -ic 'exec opc-agent-model launch --role " + roles[name] + "'",
+                   'command: ' + legacy[name], 1)
+raise SystemExit(0 if Path(destination).read_text() in (text, old) else 1)
+PY
+}
+
+link_generic_template() {
+  local target="$1" dst="$2" name="$3"
+  if [ -f "$dst" ] && [ ! -L "$dst" ] && ! cmp -s "$target" "$dst" && generic_template_matches "$target" "$dst" "$name"; then
+    local backup="$dst.pre-model-policy"
+    if [ ! -e "$backup" ]; then
+      if [ "$DRY_RUN" -eq 0 ]; then cp -p "$dst" "$backup"; else printf '    backup %s -> %s\n' "$dst" "$backup"; fi
+    fi
+    do_rm "$dst"
+    do_ln "$target" "$dst"
+    done_ "generic template: $name 迁移旧版副本，原文件保存在 $backup"
+  else
+    link_file_path "$target" "$dst" "generic template: $name"
+  fi
+}
+
+step "部署共享 Agent 模型工具与策略"
+model_tool_src="$REPO_DIR/scripts/agent-model-policy.py"
+model_policy_src="$REPO_DIR/config/agent-model-policy.toml"
+if [ ! -f "$model_tool_src" ] || [ ! -f "$model_policy_src" ]; then
+  printf '共享模型工具或策略源码缺失\n' >&2
+  exit 2
+fi
+# Reject collisions before changing any model deployment path.
+for model_dst in "$MODEL_BIN_DIR/opc-agent-model" "$MODEL_POLICY_DST"; do
+  if [ "$model_dst" = "$MODEL_POLICY_DST" ]; then model_src="$model_policy_src"; else model_src="$model_tool_src"; fi
+  if [ -e "$model_dst" ] && [ ! -L "$model_dst" ] && { [ ! -f "$model_dst" ] || ! cmp -s "$model_src" "$model_dst"; }; then
+    printf '共享模型部署目标存在不同内容，未覆盖: %s\n' "$model_dst" >&2
+    exit 2
+  fi
+done
+for model_name in dev review test; do
+  model_dst="$GENERIC_TEMPLATES_DST/$model_name.md"
+  model_src="$GENERIC_TEMPLATES_SRC/$model_name.md"
+  if [ -e "$model_dst" ] && [ ! -L "$model_dst" ] && { [ ! -f "$model_dst" ] || ! generic_template_matches "$model_src" "$model_dst" "$model_name"; }; then
+    printf 'generic template 目标存在不同内容，未覆盖: %s\n' "$model_dst" >&2
+    exit 2
+  fi
+  if [ -f "$model_dst" ] && [ ! -L "$model_dst" ] && ! cmp -s "$model_src" "$model_dst" && [ -e "$model_dst.pre-model-policy" ] && ! cmp -s "$model_dst" "$model_dst.pre-model-policy"; then
+    printf '旧模板备份目标存在不同内容，未覆盖: %s\n' "$model_dst.pre-model-policy" >&2
+    exit 2
+  fi
+done
+[ -d "$MODEL_BIN_DIR" ] || do_mkdir "$MODEL_BIN_DIR"
+[ -d "$(dirname "$MODEL_POLICY_DST")" ] || do_mkdir "$(dirname "$MODEL_POLICY_DST")"
+link_file_path "$model_tool_src" "$MODEL_BIN_DIR/opc-agent-model" "shared model tool"
+link_file_path "$model_policy_src" "$MODEL_POLICY_DST" "shared model policy"
+
+if [ "$MODELS_ONLY" -eq 1 ]; then
+  [ -d "$GENERIC_TEMPLATES_DST" ] || do_mkdir "$GENERIC_TEMPLATES_DST"
+  for model_name in dev review test; do
+    link_generic_template "$GENERIC_TEMPLATES_SRC/$model_name.md" "$GENERIC_TEMPLATES_DST/$model_name.md" "$model_name"
+  done
+  done_ "共享模型部署完成；未启动 agent 或切换 layout"
+  exit 0
+fi
 
 step "部署 Herdr mods"
 printf '    源:   %s\n    目标: %s\n' "$MODS_SRC" "$MODS_DST"
@@ -205,6 +310,19 @@ if [ -d "$LAYOUTS_SRC" ]; then
   done
 else
   warn "未找到 config/herdr-layout"
+fi
+
+step "部署 Herdr 通用 templates"
+printf '    源:   %s\n    目标: %s\n' "$GENERIC_TEMPLATES_SRC" "$GENERIC_TEMPLATES_DST"
+if [ -d "$GENERIC_TEMPLATES_SRC" ]; then
+  [ -d "$GENERIC_TEMPLATES_DST" ] || do_mkdir "$GENERIC_TEMPLATES_DST"
+  for src in "$GENERIC_TEMPLATES_SRC"/*.md; do
+    [ -f "$src" ] || continue
+    name="${src##*/}"
+    link_generic_template "$src" "$GENERIC_TEMPLATES_DST/$name" "${name%.md}"
+  done
+else
+  warn "未找到 config/herdr-core/generic-templates"
 fi
 
 step "合并 Herdr 快捷键"

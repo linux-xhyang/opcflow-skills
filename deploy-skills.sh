@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deploy-skills.sh — 部署仓库内 skills，并桥接给 Claude Code。
+# deploy-skills.sh — 部署仓库内 skills，并桥接给 TRAE 与 Claude Code。
 # 兼容 macOS 自带 bash 3.2 与 Linux bash。
 
 set -euo pipefail
@@ -15,6 +15,7 @@ usage() {
 
 目标目录:
   通用 skills       ${SKILLS_DIR:-~/.agents/skills}
+  TRAE              ${TRAE_SKILLS_DIR:-~/.trae/skills}
   Claude Code       ${CLAUDE_SKILLS_DIR:-~/.claude/skills}
 EOF
 }
@@ -34,6 +35,7 @@ done
 REPO_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILLS_SRC="$REPO_DIR/skills"
 SKILLS_DST="${SKILLS_DIR:-$HOME/.agents/skills}"
+TRAE_DST="${TRAE_SKILLS_DIR:-$HOME/.trae/skills}"
 CLAUDE_DST="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 
 step() { printf '\n==> %s\n' "$*"; }
@@ -88,6 +90,16 @@ if [ -d "$SKILLS_SRC" ]; then
   deploy_to_dir "$SKILLS_SRC" "$SKILLS_DST" "$SKILLS_SRC" "通用"
 else
   warn "未找到 skills 目录"
+fi
+
+step "桥接通用 skills 到 TRAE"
+printf '    源:   %s\n    目标: %s\n' "$SKILLS_DST" "$TRAE_DST"
+if [ ! -d "$SKILLS_SRC" ]; then
+  warn "未找到 skills 目录"
+elif [ "$TRAE_DST" = "$SKILLS_DST" ]; then
+  skip_ "TRAE 目录与通用目录相同"
+else
+  deploy_to_dir "$SKILLS_SRC" "$TRAE_DST" "$SKILLS_DST" "TRAE"
 fi
 
 step "桥接通用 skills 到 Claude Code"

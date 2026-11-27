@@ -1,0 +1,4 @@
+interface:
+  display_name: "Herdr Flow Simple Orchestrator"
+  short_description: "用模块框架图约束 Herdr 轻量需求开发、审查与测试范围"
+  default_prompt: "使用 $herdr-flow-simple-orchestrator 先给出计划修改的模块框架图，再开发、审查实际框架图、测试并按需本地提交。"
