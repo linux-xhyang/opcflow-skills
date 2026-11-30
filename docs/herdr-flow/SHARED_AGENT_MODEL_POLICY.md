@@ -54,6 +54,36 @@ opc-agent-model task --run-dir <absolute-run-dir> \
 `task` 自动处理发现、等待、跨 run 租约、模型绑定/应用、attempt 登记与单次投递。
 新角色仍使用 Core `terminal.run` 和原 template 首任务，显式传 parent、labels
 及白名单 env；launcher 仍为 `traex --model ... --session-id <UUID>`。
+当前 TRAE 的 `--session-id` 是 legacy alias/标题，不能作为实际 thread UUID。
+受管 launcher 的随机 UUID token 会在启动前登记。旧实例缺少进程 inbox 时，
+工具仅通过已登记 token 核验：前台 argv、PID/创建时间、进程 HC_TERMINAL_ID、
+当前终端标题必须一致；只读 `thread/list` 必须返回唯一、完整的精确 token 名称，
+且 CLI source、TRAE provider、cwd、创建时间和已有 native UUID 都匹配。
+普通标题、未登记 token、分页未完成、重复名称、实例变化或缺少事实均拒绝绑定。
+跨 run handoff 保留原 launch token；不会重启旧角色或把 alias 当作 native UUID。
+启动 token 与实际 thread ID 分开保存且不能互相猜测。除上述已登记 launch challenge
+外，唯一直接身份事实是受支持的 TRAE 前台 argv 中明确的 `resume <UUID>`。
+普通非 resume、非已登记 launch 进程即使同时继承了相互匹配的
+`TRAECLI_THREAD_ID`、`TRAECLI_SESSION_INBOX`、cwd、terminal 和时间事实，也只能返回
+`action_required`；这些同源环境值不构成独立的进程所有权证明。工具不再以 cwd、
+时间窗、最新 session 文件、inbox metadata 或裸 `--session-id` 搜索作为绑定权威。
+现有 launch nonce/alias 若没有上述进程绑定证据就
+保持未核验。已登记 nonce 的结构化兼容路径只接受上述完整证明，碰撞或
+不完整分页会阻塞；不会猜测 winner。
+
+首次 Core 投递使用独立的 60 秒单调截止时间；收到真实 Core 返回后才开始 5 秒
+settling，不把 CLI 冷启动时间从绑定预算中扣除。替换已结束实例时，在投递前清空
+当前 terminal、native thread、创建时间和 loaded model 等旧绑定事实，保留历史记录、
+策略以及新 launch token/operation；新实例须独立证明身份。首次投递超时仍保留 unknown，
+不会从终端状态推断 ACK，也不会重发。settling 共用一个单调截止时间，并把剩余预算传给 `hc get`、前台 `ps`、
+native read 和一次针对新终端的 Core wait；首次绑定使用剩余 settling 预算并预留最终
+读取时间，不使用追加发送的 0.5 秒 advisory 上限，也不等待任意其他 child 的事件。
+之后只做一次最终观察。无关 child news 不会
+重启循环。超时保留原 reservation/terminal，不重启实例，也不重发业务任务。
+
+已授权清理后，若旧启动仍为 `verification_required`，替代启动须证明正式释放记录、
+完整当前租约、原 launching operation/token 与已结束 Core 实例的 owner/labels 一致，
+且 singleton 判定为 launch；这些证据只允许新实例启动，不补造旧任务回执或原生 capture。
 追加任务、补充研究、修订 scope、repair、新 run 均走 `task`，避免 Coordinator
 遗漏复用或重复登记。reviewer/tester 必须传当前 `--candidate-fingerprint`。
 `start` 保留为底层接口；它也拒绝同池已有角色，不作为常规流程入口。
@@ -216,6 +246,12 @@ simple 的业务 send 在模型状态存在时检查绑定/status，再读取实
 实际模型字段指当前 configured Session 模型，不是每轮供应商执行或最终 credit 账单。TRAE 自身 Plan/Review 覆盖、服务端 reroute 等执行细节需按原生配置和 telemetry 判断，本功能不伪造执行归因。
 
 本机工具读取 daemon socket/前台进程时，TRAE 工具沙箱可能拒绝访问。此时按报错申请相应的本机读取/控制权限，或在原终端运行工具；工具不会自行放宽沙箱、启动/重启 daemon。旧版不返回 loaded 模型或控制设置时，提供手工 `/model` 后重新 bind/apply 的路径。
+
+TRAE 的 `app-server-control.sock` 使用 WebSocket over Unix socket，不能直接使用
+JSON-lines `initialize`。模型读取/控制由标准库 UnixWebSocketRpc 连接已存在的
+本用户 socket，验证 HTTP Upgrade、握手 key、frame mask/大小和响应 ID，
+处理 ping 与分片，每次 RPC 有界等待；Core `hc connect` 保持原 JSON-lines 协议。
+服务连接结束只关闭自己的 socket，不启动、停止或重启共享 daemon。
 
 ## 本次角色池计划与范围核对
 

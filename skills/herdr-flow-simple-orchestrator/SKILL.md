@@ -231,17 +231,12 @@ Coordinator only when the frozen request names the exact address and an
 existing phase worker's `hc get` record independently shows that same parent;
 write `coordinator.json` before continuing.
 
-Render every phase placeholder with the validated Coordinator address. Launch
-the phase template once with `--parent <coordinator>` and the complete rendered
-task as its single task argument. Never pass `--no-parent`. The task starts at
-launch; do not start a template without its phase task because Herdr sends the
-template body as an initial message even when no task argument is present.
-
-Read the returned phase-worker `parent` and require it to equal the validated
-Coordinator address. On mismatch, interrupt the worker immediately and fail
-the stage. Do not send follow-up task text to repair a bad launch. Workers
-report to the current initiating agent and are also collected with `hc wait`
-plus `hc read`.
+Render every phase placeholder into one complete task file, then admit it only
+through the managed `opc-agent-model task` entry below. That entry owns the
+template launch, frozen parent, first message and structured completion footer;
+normal workflow code must not issue a direct phase launch or repair a bad
+admission with follow-up text. Use bounded child-event waits and managed
+`collect`; `hc get`/`hc read` remain diagnostics, never collection authority.
 
 Generate a short run token and names no longer than 32 characters, for example
 `hs-a1b2-research`. The logical role, not the generic template name, is the
@@ -310,7 +305,9 @@ Inspect the returned decision:
   confirmed send; an unconfirmed receipt requires inspection.
 - `wait`: retain and wait for the named worker or unresolved reservation. No
   attempt is allocated for a busy/uncollected role. Collect its previous turn
-  before submitting another complete task.
+  before submitting another complete task. If the managed helper itself returns
+  busy before writing a delivery claim, this is a known no-send: retain the same
+  admitted attempt and resume it once the exact worker/model tuple is ready.
 - `blocked`: duplicates, ambiguous evidence, scope/role conflicts or immutable
   parent transitions require reconciliation. No launch or implicit winner.
 - `model_required`: keep the worker, resolve identity/model access or pending
@@ -319,6 +316,48 @@ Inspect the returned decision:
   incomplete. Inspect the original terminal, request and report; repeating the
   command must not repeat delivery. Keep unresolved reservations until audited
   reconciliation or verified termination.
+
+An initial launch with no persisted receipt is always verification-required,
+including after native/model binding becomes available. An authentic saved
+initial or reuse receipt may only be audit-linked to its unchanged original
+operation/admission/digest after an attachment interruption; this recovery
+never repeats Core run/send. Only a structured, never-started reuse admission
+may cross the send boundary. After a positive
+reuse send, the short Core child-event wait is advisory: its timeout leaves an
+independent final native-read budget and never authorizes resend or teardown.
+The helper's nested model verification shares that same absolute deadline and
+still performs actual native model readback.
+
+Managed phase admission requires fresh report paths in the private run
+directory and appends one reserved completion footer to the dispatched task.
+Before the first outbound operation, the task entry freezes the actual rendered
+dispatch path and digest, admitted report list and primary report in a structured
+admission sidecar and the pending delivery. The generated footer is only a
+worker-visible copy of that identity; marker text is never admission authority.
+The managed delivery binds the exact terminal instance, verified native TRAE
+thread and native turn captured at dispatch. It is absent from dry runs, busy
+decisions, and context-free legacy starts. Never paste, edit, or synthesize it.
+Legacy attempts without structured admission/native evidence cannot be upgraded
+retroactively; only the explicitly audited transition path in
+[the completion protocol](../../docs/herdr-flow/WORKER_COMPLETION_PROTOCOL.md)
+may recover them. Raw `hc send` is not a normal admission or completion path.
+Audited reconciliation checks Core readiness and the exact explicit turn before
+writing proof, compares against the in-memory digest-verified dispatch snapshot,
+requires the saved preflight thread to match the current binding, and rechecks
+the frozen receipt/pending/bytes/reports tuple immediately before publication.
+It validates generated full-item type/ID envelopes. Proof is staged and inert
+until that same explicit accept succeeds; ordinary collect never promotes it.
+Before releasing the worker, collect writes a durable shared-pool completion
+guard over the exact staged tuple. While that guard exists, same-run and
+cross-run task admission, adoption/handoff, bind, apply and model readiness all
+stop. An interrupted release/commit is resumed only by the same explicit
+reconciliation inputs and never resends business or notification traffic.
+
+Persist the returned `attempt`, `dispatch_id`, and current `delivery` immediately.
+On Coordinator resume, recover them from the one active registry row and require
+an exact match with the pool slot's `pending_task`; never derive them from a
+terminal label, footer search, report filename, or latest-attempt guess. The same
+pair is required by notify and collect, including after terminal resume.
 
 Pool, model state and registry transactions use stable sidecar locks and atomic
 replacement. An unfinished external operation reserves the role before the
@@ -339,20 +378,36 @@ python3 <skill-dir>/scripts/check-worker-singleton.py check \
   --run-dir <absolute-run-dir>
 ```
 
-After `hc wait`, live status/read inspection and report verification, collect
-an attempt with:
+After a bounded wait, inspect a managed attempt without resending it:
 
 ```text
-python3 <skill-dir>/scripts/check-worker-singleton.py mark \
-  --registry <run-dir>/workers.json --run <token> \
-  --coordinator <coordinator> --terminal <terminal> --disposition reusable
+opc-agent-model collect --run-dir <run-dir> --role <role> \
+  --attempt <attempt> --dispatch-id <dispatch-id>
 ```
 
-This validates readiness, report existence and known delivery before releasing
-the task reservation. A collected failed/environment result may be reusable;
-its report verdict still fails the business gate. Unknown delivery cannot be
-marked reusable until reconciled. Provider queues, prompts, permission dialogs,
-model credit failures and timeouts retain the worker and never authorize another.
+`ready` returns exact report digests but does not approve their contents. After
+the Coordinator reads every report and independently applies the requirement,
+candidate, plan, scope, review and test gates, accept the technical collection:
+
+```text
+opc-agent-model collect --run-dir <run-dir> --role <role> \
+  --attempt <attempt> --dispatch-id <dispatch-id> --accept \
+  --report-digest <each-inspected-digest>
+```
+
+Accept rechecks current lease, immutable owner and instance, confirmed delivery,
+the exact latest native turn as `completed`, Core readiness, and report bytes
+under the pool guard before using the existing reusable disposition. A failed or
+blocked business verdict may still be technically collected, but never passes a
+business gate. Unknown delivery, missing native evidence, a later turn, changed
+digest, or stale/unsafe report retains the attempt for diagnosis.
+
+The worker's notify helper reads the frozen run evidence, the owned foreground
+process and the existing per-user Core/daemon sockets. A TRAE sandbox may ask
+that worker for local process/socket access (for example at the `ps` preflight).
+The worker requests or approves permission for that existing invocation once.
+Denial or an unavailable socket is recorded in its report; it does not use
+`--force`, change global permissions, retry notify, or substitute a raw send.
 
 ### Worker lifetime and explicit cleanup
 
@@ -371,9 +426,10 @@ permits teardown. Preserve terminal and evidence records.
 The detailed pool layout, migration, recovery limits and architecture are in
 [the shared control guide](../../docs/herdr-flow/SHARED_AGENT_MODEL_POLICY.md).
 
-Always pass the frozen address through `--parent`; do not try to impersonate it
-by overriding inherited `HC_TERMINAL_ID`. Herdr caller tags also depend on a
-process scope and may remain stale in TRAE tool subprocesses. Treat rendered
+The managed task entry passes the frozen address as the native parent; do not
+issue a separate normal-flow launch or try to impersonate it by overriding
+inherited `HC_TERMINAL_ID`. Herdr caller tags also depend on a process scope and
+may remain stale in TRAE tool subprocesses. Treat rendered
 `<hc from=...>` text and a wait result's `from` as advisory; `hc get <worker>
 --json` and its immutable `parent` field are the hierarchy authority.
 
@@ -381,13 +437,15 @@ Use the private run directory as `cwd` for read-only Research, Module Scope
 Plan, and Review so their report files do not pollute the repository. Use the
 Workspace as `cwd` for Document, Development, and Test.
 
+Keep the Coordinator workflow turn open while a managed attempt is active.
 Wait with `hc wait --timeout 60 --json <terminal>`; never poll with `sleep`.
-When it returns, inspect both `hc get --json <terminal>` and `hc read --lines
-200 --json <terminal>`, then read its required report file. An advisory message
-or stale `from` result is not stage completion while the target still reports
-working.
-If a worker remains active, send the user a concise progress update before the
-next wait.
+On timeout, child message, or terminal event, run managed `collect`. A Core
+`ended=true` result (including `status=working`) and Core turn counters are not
+semantic completion. If collect says `wait`, send the user a concise progress
+update and take another bounded child-event wait. `hc get` and optional
+`hc read --lines 200 --json` are diagnostic only. Do not resend the task as a
+status probe, send raw follow-up text, or end the workflow turn merely because
+one wait returned.
 
 Treat `blocked`, `error`, unexpected exit, a missing/empty report, an unresolved
 question, or a report outside the assigned path as a failed stage. Do not infer
@@ -403,8 +461,10 @@ scope, risks, acceptance ideas, and no Workspace modifications.
 
 After it finishes, compare `git status --short` with the admission snapshot.
 Any Workspace mutation fails the stage. Summarize the report to the user.
-After inspecting the report, mark the Research attempt `reusable` and retain
-its terminal according to the Worker lifetime policy. Every later request for
+After inspecting the report and applying its business gate, run managed
+`collect --accept` with the inspected digest; its accepted transition makes
+the Research attempt reusable and retains its terminal according to the Worker
+lifetime policy. Every later request for
 additional sources, comparative research, clarification or new acceptance
 criteria goes through `task --role research`. The Coordinator may verify and
 summarize findings; assign the substantive research to the pooled Research
@@ -424,8 +484,9 @@ Verify the diff and ensure no other Workspace path changed. Present the
 document and unresolved choices to the user. Require confirmation before code
 development unless the user supplied an already accepted document or
 explicitly requested uninterrupted full delivery with no unresolved choice.
-After inspecting the document report, mark the Document attempt `reusable`
-and retain its terminal according to the Worker lifetime policy.
+After inspecting the document report and applying its business gate, use
+managed `collect --accept` with the inspected digest. Retain the accepted
+Document terminal according to the Worker lifetime policy.
 
 ### Module scope plan
 
@@ -442,9 +503,9 @@ plan is ready and has no unresolved architecture choice or scope expansion.
 
 For an existing candidate, create a reconstructed plan before Review and label
 it honestly; do not present it as evidence that scope was approved pre-change.
-After freezing an accepted plan and digest, mark the Scope attempt `reusable`
-and retain its terminal. A later plan revision reuses that Scope worker with a
-new attempt and complete plan task.
+After freezing an accepted plan and digest, use managed `collect --accept` with
+the inspected digest and retain the accepted Scope terminal. A later plan
+revision reuses that Scope worker with a new attempt and complete plan task.
 
 ### Development
 
@@ -459,15 +520,21 @@ After completion, independently inspect HEAD, status, diff, and changed paths.
 Fail closed on unexpected files, changed HEAD, staged mutations not present at
 admission, or overlap with unassigned user changes.
 
-Mark the Developer attempt `reusable` after inspecting its Development result.
-Retain and reuse the same terminal for Repair or further authorized development
-in this pool. Retain it after run completion; follow the explicit cleanup policy.
+After inspecting the Development result and applying the business gate, use
+managed `collect --accept` with the inspected digest. Retain and reuse the same
+accepted terminal for Repair or further authorized development in this pool.
+Retain it after run completion; follow the explicit cleanup policy.
 
 ### Review and test
 
-Fingerprint the candidate with starting HEAD plus exact diff digest. Launch
-`review` and `test` in parallel against that same fingerprint. Give Test only
-the approved commands. Require Review to write `scope-review.md` with the
+Build a complete candidate manifest before fingerprinting: include every
+owned tracked change relative to starting HEAD and every candidate untracked
+file, with path, kind/status, and content digest. Reject any changed path not
+mapped to the accepted scope plan. Hash the versioned manifest bytes together
+with starting HEAD; do not use a tracked-only diff digest that omits NEW files.
+Freeze the manifest path and fingerprint, then admit `review` and `test` through
+`task` in parallel against that exact fingerprint. Give Test only the approved
+commands. Require Review to write `scope-review.md` with the
 actual-impact framework diagram, every candidate path mapped to a planned
 module, and node/edge planned-versus-actual comparison. Test may classify
 failures but must not repair code.
@@ -479,22 +546,26 @@ blocking scope-drift finding. Accept Test only when every required command ran
 against the same candidate and its report says `passed`. Environment or flaky
 outcomes require user-visible handling; never relabel them as passes.
 
-Independently compare the exact candidate paths from `git diff --name-only`
-with the scope-review path mapping, confirm its plan digest is the frozen
+Independently revalidate the complete versioned candidate manifest (tracked and
+untracked paths plus content digests) and compare its exact path set with the
+scope-review path mapping, confirm its plan digest is the frozen
 digest, and inspect evidence for every changed node or edge. Reject an
 incomplete mapping even when the Reviewer reports `aligned`. Show the actual
 diagram and the planned/actual verdict to the user.
 
-After inspecting Reviewer and Tester outcomes, mark their attempts `reusable`
-and retain them for the next candidate or clarified test task. An inspected
-blocked/environment outcome may be reusable while its gate remains failed.
-Follow the Worker lifetime policy for final cleanup.
+After inspecting Reviewer and Tester outputs and applying their independent
+business/scope gates, use managed `collect --accept` for each exact attempt and
+its full report digest list. Retain accepted workers for the next candidate or
+clarified test task. An inspected blocked/environment outcome may be technically
+accepted and reusable while its business gate remains failed. Follow the Worker
+lifetime policy for final cleanup.
 
 ### Repair
 
 Combine blocking Review findings and code Test failures into one bounded
-feedback task file. Reuse the existing ready Developer with the same
-task admission sequence above, then collect it with `hc wait` and `hc read`.
+feedback task file. Reuse the existing ready Developer with the same `task`
+admission sequence above, then loop bounded child-event waits plus managed
+collect/accept. `hc read` is diagnostic only.
 If it is busy, wait. Replace it only under the Worker lifetime policy.
 Allow at most two
 semantic repair cycles. After each repair, recompute the candidate fingerprint

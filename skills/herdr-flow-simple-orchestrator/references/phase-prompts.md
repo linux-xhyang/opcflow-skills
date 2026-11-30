@@ -9,11 +9,42 @@ Use a fresh Research report per task; include earlier reports as explicit inputs
 and preserve them. Additional research remains a Research assignment even if
 its previous phase or business run is complete.
 
-Append to every rendered phase task: after writing the report and notifying
-the Coordinator, remain available in this terminal for another full task from
-that Coordinator. Do not exit, restart, launch replacement workers, or perform
-additional work until assigned. The Coordinator applies the SKILL.md Worker
-lifetime policy; completing this phase does not end the worker's lifetime.
+Normal `opc-agent-model task` admission appends one generated, versioned,
+reserved completion footer after the complete contract. Do not write, copy, or
+edit that marker in a phase prompt. Structured admission metadata, not raw
+marker discovery, freezes the rendered dispatch digest, complete report list,
+primary report, worker instance and native turn before delivery. The worker
+writes every assigned fresh report, invokes the generated `opc-agent-model
+notify` command once, records its outcome, returns normally, and remains
+available in the same terminal.
+Notification is advisory and is never a business gate or permission to retry.
+Do not substitute direct `hc send`, `Reply`, a model command, or a task resend.
+Notify inspects the worker's existing foreground process and local Core/daemon
+sockets. If its current TRAE sandbox requests that local process/socket
+permission, request or approve it for this invocation once. Record a denial or
+unavailable socket; do not use `--force`, change global permissions, retry the
+notification, or bypass it with a raw send. A pre-hardening attempt without
+structured admission/native evidence requires Coordinator-audited transition
+collection and must not be retrofitted.
+For an immutable v2 reuse attempt whose dispatch-time native capture alone is
+unknown, ordinary collect still refuses it. Only the Coordinator may explicitly
+select audited `collect --accept --reconcile-native-turn <exact-id>` with the
+complete report digest list after proving the newest completed native turn's
+single user input equals the frozen dispatch (or differs only by removal of one
+final LF). The adapter must report a full view with well-formed item envelopes;
+every item needs a generated supported type and nonempty ID. Recovery must use
+the saved preflight thread, never a substituted current binding. Proof uses the
+admission-time verified snapshot, is first staged only after the full tuple is
+reobserved, then a durable shared-pool completion guard blocks task, handoff and
+model-readiness paths until reusable marking and proof commit both succeed. An
+interrupted local transition resumes only through the same explicit accept and
+becomes committed only after that recovery succeeds.
+Never infer this from a suggested ID, promote staged/partial proof, or run
+recovery from the worker. An authentic receipt separated from its admission by
+an interruption may be audit-linked only to the unchanged saved operation and
+digest; it is never permission to resend. An explicit helper busy result before
+any claim preserves the same attempt for one later resume, while ambiguity does
+not.
 
 Model selection is managed by the Coordinator's shared model tool. A credit
 or provider error must be reported with completed/unknown task progress;
@@ -50,7 +81,7 @@ proposed scope/non-scope; risks; draft acceptance criteria; questions requiring
 human choice. Separate facts from proposals. If evidence is insufficient, mark
 the report blocked instead of guessing.
 
-When done, send the Coordinator one short result and the report path.
+When done, follow the generated managed completion footer exactly once.
 ```
 
 ## Requirement document contract
@@ -73,7 +104,7 @@ than inventing a decision. Validate with a readback and `git diff --check` for
 the exact document only. Write the required report with changed path,
 validation result, and unresolved choices.
 
-When done, send the Coordinator one short result and both paths.
+When done, follow the generated managed completion footer exactly once.
 ```
 
 ## Scope plan contract
@@ -98,7 +129,7 @@ non-goals; risks and unknowns; and `ready` or `blocked`. Do not invent a
 dependency or silently widen the proposed scope. If this is reconstructed for
 an existing candidate, label it reconstructed and do not claim prior approval.
 
-When done, send the Coordinator one short verdict and the report path.
+When done, follow the generated managed completion footer exactly once.
 ```
 
 ## Development contract
@@ -131,7 +162,7 @@ changed dependency edges, requirement mapping, commands and exact results,
 deviations, remaining issues, accepted plan digest, and `implemented` or
 `blocked`.
 
-When done, send the Coordinator one short result and the report path.
+When done, follow the generated managed completion footer exactly once.
 ```
 
 ## Review contract
@@ -166,7 +197,7 @@ with `passed`, `changes_required`, or `blocked` and state the candidate
 fingerprint and accepted plan digest. An empty finding set must explicitly say
 clean. Write only the two required reports.
 
-When done, send the Coordinator one short verdict and the report path.
+When done, follow the generated managed completion footer exactly once.
 ```
 
 ## Test contract
@@ -192,7 +223,7 @@ facts, candidate fingerprint, and `passed`, `code_failure`,
 `environment_failure`, `flaky`, or `blocked`. Never convert a missing command
 or unavailable environment into a pass.
 
-When done, send the Coordinator one short verdict and the report path.
+When done, follow the generated managed completion footer exactly once.
 ```
 
 ## Repair feedback contract
