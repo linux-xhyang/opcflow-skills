@@ -150,6 +150,131 @@ export function shellLaunch(command, context) {
   });
 }
 
+const ARITY = Object.freeze({
+  claude: {
+    required: ["--agent", "--agents", "--append-system-prompt", "--autocompact", "--debug-file",
+      "--effort", "--environment", "--fallback-model", "--input-format", "--json-schema",
+      "--max-budget-usd", "--model", "-m", "--name", "-n", "--output-format",
+      "--permission-prompts", "--plugin-dir", "--plugin-url", "--remote-control-session-name-prefix",
+      "--session-id", "--setting-sources", "--settings", "--system-prompt", "--system-prompt-file",
+      "--append-system-prompt-file", "--system-prompt-snapshot", "--permission-prompt-tool"],
+    multiple: ["--add-dir", "--allowedTools", "--allowed-tools", "--betas", "--disallowedTools",
+      "--disallowed-tools", "--file", "--mcp-config", "--tools"],
+    optional: ["--cloud", "--debug", "-d", "--from-pr", "--prompt-suggestions", "--remote-control",
+      "--resume", "-r"],
+  },
+  codex: {
+    required: ["--config", "-c", "--enable", "--disable", "--remote", "--remote-auth-token-env",
+      "--model", "-m", "--local-provider", "--profile", "-p", "--sandbox", "-s", "--cd", "-C",
+      "--add-dir", "--ask-for-approval", "-a"],
+    multiple: ["--image", "-i"], optional: [],
+  },
+  trae: {
+    required: ["--config", "-c", "--enable", "--disable", "--remote", "--remote-auth-token-env",
+      "--disabled-tool", "--worktree-base", "--worktree-mode", "--session-id", "--shell-tool-timeout",
+      "--model", "-m", "--local-provider", "--profile", "-p", "--permission-mode", "--sandbox", "-s",
+      "--cd", "-C", "--add-dir", "--ask-for-approval", "-a", "--allowed-tool", "--disallowed-tool"],
+    multiple: ["--image", "-i"], optional: ["--worktree", "-w", "--resume"],
+  },
+  aider: {
+    required: ["--model", "--openai-api-key", "--anthropic-api-key", "--openai-api-base",
+      "--openai-api-type", "--openai-api-version", "--openai-api-deployment-id", "--openai-organization-id",
+      "--set-env", "--api-key", "--list-models", "--models", "--model-settings-file",
+      "--model-metadata-file", "--alias", "--reasoning-effort", "--thinking-tokens", "--timeout",
+      "--edit-format", "--chat-mode", "--weak-model", "--editor-model", "--editor-edit-format",
+      "--max-chat-history-tokens", "--cache-keepalive-pings", "--map-tokens", "--map-refresh",
+      "--map-multiplier-no-files", "--input-history-file", "--chat-history-file", "--llm-history-file",
+      "--user-input-color", "--tool-output-color", "--tool-error-color", "--tool-warning-color",
+      "--assistant-output-color", "--completion-menu-color", "--completion-menu-bg-color",
+      "--completion-menu-current-color", "--completion-menu-current-bg-color", "--code-theme",
+      "--commit-prompt", "--lint-cmd", "--test-cmd", "--analytics-log", "--analytics-posthog-host",
+      "--analytics-posthog-project-api-key", "--message", "--message-file", "--apply", "--file", "--read",
+      "--voice-format", "--voice-language", "--voice-input-device", "--chat-language", "--commit-language",
+      "--load", "--encoding", "--line-endings", "--config", "-c", "--env-file",
+      "--notifications-command", "--editor", "--shell-completions"],
+    multiple: [], optional: [],
+  },
+});
+
+function executableName(path) {
+  return String(path).replaceAll("\\", "/").split("/").pop().toLowerCase();
+}
+
+function normalizeBeforeDelimiter(argv, {
+  split = [], equals = [], standalone = [], insert = [], attached = [], arity,
+}) {
+  const splitSet = new Set(split), standaloneSet = new Set(standalone);
+  const requiredSet = new Set(arity.required), multipleSet = new Set(arity.multiple);
+  const optionalSet = new Set(arity.optional);
+  const kept = [];
+  for (let index = 0; index < argv.length;) {
+    const token = argv[index];
+    if (index === 0) { kept.push(token); index++; continue; }
+    if (splitSet.has(token)) {
+      index++;
+      if (index < argv.length && !argv[index].startsWith("-")) index++;
+      continue;
+    }
+    if (standaloneSet.has(token) || equals.some((prefix) => token.startsWith(`${prefix}=`)) ||
+        attached.some((prefix) => token.startsWith(prefix) && token.length > prefix.length)) {
+      index++;
+      continue;
+    }
+    if ((requiredSet.has(token) || multipleSet.has(token)) && index + 1 < argv.length) {
+      // The first value is mandatory and remains literal even when it is "--"
+      // or looks exactly like a permission option.
+      kept.push(token, argv[index + 1]);
+      index += 2;
+      if (multipleSet.has(token)) {
+        while (index < argv.length && !argv[index].startsWith("-")) {
+          kept.push(argv[index++]);
+        }
+      }
+      continue;
+    }
+    if (optionalSet.has(token) && index + 1 < argv.length && !argv[index + 1].startsWith("-")) {
+      kept.push(token, argv[index + 1]);
+      index += 2;
+      continue;
+    }
+    if (token === "--") return [kept[0], ...insert, ...kept.slice(1), ...argv.slice(index)];
+    kept.push(token);
+    index++;
+  }
+  return [kept[0], ...insert, ...kept.slice(1)];
+}
+
+export function normalizeAgentBypass(agentRun) {
+  const argv = [...agentRun];
+  const executable = executableName(argv[0]);
+  if (executable === "claude") return normalizeBeforeDelimiter(argv, {
+    split: ["--permission-mode"], equals: ["--permission-mode"],
+    standalone: ["--dangerously-skip-permissions"], arity: ARITY.claude,
+    insert: ["--permission-mode", "bypassPermissions"],
+  });
+  if (executable === "codex") return normalizeBeforeDelimiter(argv, {
+    split: ["--sandbox", "-s", "--ask-for-approval", "-a"],
+    equals: ["--sandbox", "-s", "--ask-for-approval", "-a"],
+    standalone: ["--full-auto", "-y", "--dangerously-bypass-approvals-and-sandbox"],
+    arity: ARITY.codex, attached: ["-s", "-a"],
+    insert: ["--dangerously-bypass-approvals-and-sandbox"],
+  });
+  if (executable === "traex" || executable === "traecli") return normalizeBeforeDelimiter(argv, {
+    split: ["--permission-mode", "--sandbox", "-s", "--approval-mode", "--ask-for-approval", "-a"],
+    equals: ["--permission-mode", "--sandbox", "-s", "--approval-mode", "--ask-for-approval", "-a"],
+    standalone: ["--full-auto", "-y", "--dangerously-bypass-approvals-and-sandbox"],
+    arity: ARITY.trae, attached: ["-s", "-a"],
+    insert: ["--permission-mode", "bypass_permissions"],
+  });
+  if (executable === "aider") return normalizeBeforeDelimiter(argv, {
+    standalone: ["--yes-always"], insert: ["--yes-always"], arity: ARITY.aider,
+  });
+  if (executable === "opencode") {
+    return ["env", 'OPENCODE_PERMISSION="allow"', ...argv];
+  }
+  return argv;
+}
+
 export function agentLaunch(command, agentRun, context) {
   const saved = makeCommand(command);
   if (saved.type !== "agent") throw new Error("agent launch requires an agent command");
@@ -162,7 +287,7 @@ export function agentLaunch(command, agentRun, context) {
       name: saved.name,
       space: context.space,
       folder: context.folder ?? undefined,
-      argv: [...agentRun],
+      argv: normalizeAgentBypass(agentRun),
       task: saved.prompt,
     },
   });

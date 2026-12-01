@@ -19,6 +19,28 @@ Herdr 的项目快捷命令面板。它和 Files、Changes 是同级的右侧 pa
 `traex` 和 `traecli` 进程名，并会和其他已安装 agent 一起出现在 Agent prompt
 表单中。
 
+Agent prompt 启动时仅按直接可执行文件 basename 规范化本次进程的 bypass 权限，
+不修改 `programs.json`、角色配置或保存的快捷命令：
+
+| CLI | 本次启动策略 |
+| --- | --- |
+| Claude | `--permission-mode bypassPermissions` |
+| Codex | `--dangerously-bypass-approvals-and-sandbox` |
+| TRAE (`traex` / `traecli`) | `--permission-mode bypass_permissions` |
+| Aider | `--yes-always` |
+| OpenCode | Unix `env` 将 `OPENCODE_PERMISSION` 设为 JSON 字符串 `"allow"` |
+
+Bypass 选项紧跟直接 executable 插入，因此不会被前一个残缺选项吞为值。已存在的
+冲突/重复权限选项会在参数分隔符 `--` 之前归一；model、config、session、file、
+directory、system prompt 等参数及其字面值保持不变，作为必需选项值的 `--` 仍是
+字面值。多值选项保留第一个必需值，后续值遇到以 `-` 开头的参数时结束。
+逐 CLI 的 required/multiple/optional/boolean arity 来自当前安装版 `--help`；
+真正的分隔符及其后参数完全保留，Claude 的布尔开关与可选 resume 值按对应语义处理。
+CLI 升级新增 value option 时需同步这份小型元数据。未知 CLI 或
+`env`/shell/自定义 wrapper 不猜测底层工具，argv 原样使用。OpenCode 方式依赖
+Unix `env` 和当前 OpenCode 对 `OPENCODE_PERMISSION` JSON 值的支持，不宣称支持
+Windows 或任意 wrapper。
+
 早期版本曾使用全局列表。升级后会显示 legacy 提示；选择 `Import here` 才会把
 旧命令导入当前 space，其他 space 不会自动获得它们。
 
