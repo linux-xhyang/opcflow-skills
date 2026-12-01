@@ -1,0 +1,13 @@
+# Save in WORKSPACE/.herdr/agents_role.toml; only role agent/model/skills are allowed.
+schema_version = 3
+
+[roles.developer]
+agent = "claude"
+model = "sonnet"
+
+[roles.researcher]
+skills = ["opc-unified-search"]
+
+[roles.tester]
+# Clear inherited skills. Add the relevant test skill when needed.
+skills = []

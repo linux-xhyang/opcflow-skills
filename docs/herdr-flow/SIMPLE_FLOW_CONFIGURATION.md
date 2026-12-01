@@ -1,0 +1,120 @@
+# Herdr Simple Flow 配置
+
+只配置角色使用的原生 agent CLI、模型与技能。`opc-agent-model` 提供
+`show`、`resolve`、`launch`；Herdr 原生 hook 和 `hc` 负责运行、状态与消息。
+
+默认分工：Codex Coordinator/Researcher/Scope，Claude Code Developer/Reviewer，
+TRAE Document/Tester。已有 Coordinator 继续使用当前 CLI；配置不会替换当前会话。
+模型默认省略，沿用各 CLI 自身配置。无需填写占位模型名。
+
+## 配置位置
+
+- 全局：`${XDG_CONFIG_HOME:-~/.config}/opcflow/agents_role.toml`；
+  `OPCFLOW_AGENTS_ROLE_CONFIG` 可指定机器配置路径。
+- 项目：明确源 workspace 下的 `.herdr/agents_role.toml`。
+- 没有全局文件时使用仓库 `config/agents-role.example.toml`；显式指定不存在的
+  文件会报错。检测到旧 `agent-model-policy.toml` 而新文件不存在时要求迁移。
+
+两个示例：[全局](../../config/agents-role.example.toml)、
+[项目](../../config/agents-role.project.example.toml)。需要 Python 3.11+，或 Python
+3.10 加 tomli。全局部署将示例软链接到配置路径；编辑该链接会编辑仓库源文件。
+可自行保存独立配置文件，部署会校验并保留已有 schema 3 配置。
+
+## Schema 3
+
+全局允许 `schema_version = 3`、`defaults`、`agents`、`roles`。
+`defaults.agent` 指定角色未配置时的 agent；`permission_mode` 默认
+`bypass_permissions`，也可设 `default`。
+
+`agents.ALIAS` 定义 `command`、`model`、`model_args`、`bypass_args`。
+命令和参数均是 argv 数组；launcher 使用 execvp，不将模型字符串拼接到 shell。
+模型名原样传给 CLI。没有声明 bypass_args 的工具使用自身权限默认值，不宣称
+支持 bypass。内置示例为 Codex、Claude Code、TRAE 声明本机已核验的 bypass 参数。
+用户可在机器配置中增加 Hermes 等 profile；需自行确认可执行命令和 Herdr 集成。
+
+`roles.ROLE` 仅允许 `agent`、`model`、`skills`。项目仅允许 schema_version 和
+roles，不能覆盖机器命令、权限参数或凭据；未知字段和旧 schema 均报错。
+角色名：coordinator/researcher/scope/document/developer/reviewer/tester。
+
+选择顺序：项目角色 > 全局角色 > agent 默认模型 / defaults.agent。
+项目更换 agent 时，不继承旧 agent 的全局角色模型。同 agent 的部分覆盖保留
+未覆盖项。`model = ""` 明确使用 CLI 原生默认模型。skills 整体替换，`[]` 清空。
+
+```toml
+schema_version = 3
+[roles.developer]
+agent = "claude"
+model = "sonnet"
+```
+
+```bash
+opc-agent-model show --workspace /abs/source
+opc-agent-model resolve --role developer --workspace /abs/source --check-command
+opc-agent-model launch --role coordinator --workspace /abs/source --dry-run
+```
+
+show/resolve 不启动 agent，不写配置；check-command 校验可执行文件。
+launch --dry-run 只显示参数。真实 launch 使用 execvp。worker 启动时优先读取
+Core labels 的逻辑 role/workspace，核对 launch_digest 与 agent/model 标签后执行。
+模板的 reviewer 默认参数不会覆盖 researcher 标签。环境中的 HC_TERMINAL_ID 若已失效，
+会拒绝启动；可在核实当前终端后使用 --terminal 指定当前地址，不自动猜测其他会话。
+
+## 生效与复用
+
+每次任务重读配置。launch_digest 只反映 agent/model/最终 argv，技能变化不要求
+重启 CLI，下一任务读取最新技能。摘要是请求的启动参数，不是实时模型核验。省略 model 时，CLI 自身配置变化
+不在摘要中；要让下一任务明确改用另一模型，请在角色配置中声明 model。
+
+配置相同且前一结果已处理：复用 worker；working：等待；配置变化：先校验新
+配置/CLI/技能，待旧任务结束并处理结果，核验身份后关闭、确认 finished，再用
+同一稳定名字启动新 CLI。额度不足时报告阻塞，由用户修改配置。没有自动模型
+切换、fallback、RPC/SDK、后台 Host 或自动重试机制。
+
+旧 schema 1/2 不自动迁移。先备份旧配置，依据新示例将角色的 agent/model 明确
+写入 schema 3，去掉 strategy/fallback/runtime/provider/control_mode。旧 CLI 的
+set/next/apply/task/notify/collect/pool/control 命令已移除；任务改用原生 hc。
+
+## 部署
+
+`./deploy-skills.sh --default-flow` 一次部署 launcher、schema 3 配置、generic templates、
+技能及各 CLI 默认规则，先执行 runtime/routing 预检查；可加 --dry-run 预览。
+仅部署 launcher/配置/模板使用 `./deploy-herdr.sh --simple-only`；--models-only 为兼容名称。
+可用 `--dry-run` 预览。`OPCFLOW_MODEL_BIN_DIR` 指定 bin；旧部署变量
+`OPCFLOW_MODEL_POLICY_DST` 仅兼容目标路径，运行时自定义路径请统一使用
+`OPCFLOW_AGENTS_ROLE_CONFIG`。已有配置不覆盖；旧格式先迁移后部署。
+全局默认路由通过 `python3 scripts/deploy_default_flow.py --help` 查看部署入口。
+原生 hook 安装由 Herdr/对应 CLI 的现有集成负责；本轮没有安装或修改全局 hook。
+
+## 脚本整理
+
+实际实现集中在 `scripts/agent_launcher.py`，包含纯配置解析和原生 CLI launcher。
+`agent_role_skills.py` 保留技能路径解析，`deploy_default_flow.py` 保留全局规则部署。
+旧 `agent_model_policy.py`、`agent_runtime_policy.py` 已移除。
+旧 `agent-model-policy.py` 兼容链接已移除；正式部署的 opc-agent-model
+直接软链接到 agent_launcher.py，技能和其他正式部署继续使用软链接。
+
+部署会把现有 opc-agent-model 直接更新到 agent_launcher.py，不依赖旧兼容入口；
+只删除已核验属于本仓库的失效旧配置链接，用户自己的旧配置须先迁移。
+任务编排前的 parent 身份校验与实际 smoke 验收见技能
+[deployment.md](../../skills/herdr-flow-simple-orchestrator/references/deployment.md)。
+
+## 角色配置面板
+
+部署后可用 `herdr-app do mod.open '{"name":"flow-roles"}'` 打开面板。
+面板跟随当前 Space 的目标机器和源项目，显示七个角色的生效 agent/model 及来源。
+默认编辑项目配置，也可选择全局配置；scope、agent、model 使用原生下拉选择，
+支持键盘方向键、Enter 与 Escape。agent 来自目标机器配置的 profiles；切换 agent
+会把 model 草稿恢复为继承，避免把旧工具模型带到新工具。
+
+模型列表是只读候选快照：TRAE 使用原生 `models --json` 的 `config_name`，Codex
+读取可见的 account cache slug，Claude 优先读取 gateway account cache，缺少缓存时
+仅显示已安装 help 明示的 alias。缓存/alias 不代表当前账号一定可用，列表可能不完整；
+始终可选 Custom 并保留任意既有显式值。继承上级、CLI 默认、自定义是不同操作，
+发现失败不阻塞配置读取、预览或保存，也不会调用模型推理 API。带 `exec`、prompt、
+profile/settings/provider 等未支持上下文参数的 command 不读取默认 cache、也不追加猜测的
+list/help 子命令，只显示 Custom 与不可用说明。
+
+保存前预览生效值，保存后回读；有文件冲突时刷新并保留草稿。
+全局文件若为软链接，保存更新其真实源文件，页面显示两条路径。
+远端需部署 launcher 与所需 Python，缺少时报告具体错误。
+面板保存只写配置，不更改工作中的 worker 或当前 Coordinator CLI。

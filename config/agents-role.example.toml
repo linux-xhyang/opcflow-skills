@@ -1,0 +1,45 @@
+# Copy or symlink to ~/.config/opcflow/agents_role.toml.
+# Omitted model uses the native CLI configuration; model = "" explicitly clears it.
+schema_version = 3
+
+[defaults]
+agent = "codex"
+permission_mode = "bypass_permissions"
+
+[agents.codex]
+command = ["codex", "--no-alt-screen"]
+model_args = ["--model"]
+bypass_args = ["--dangerously-bypass-approvals-and-sandbox"]
+
+[agents.claude]
+command = ["claude"]
+model_args = ["--model"]
+bypass_args = ["--permission-mode", "bypassPermissions"]
+
+[agents.traex]
+command = ["traex", "--no-daemon"]
+model_args = ["--model"]
+bypass_args = ["--permission-mode", "bypass_permissions"]
+
+[roles.coordinator]
+agent = "codex"
+
+[roles.researcher]
+agent = "codex"
+skills = ["research"]
+
+[roles.scope]
+agent = "codex"
+
+[roles.developer]
+agent = "claude"
+
+[roles.reviewer]
+agent = "claude"
+skills = ["code-review"]
+
+[roles.document]
+agent = "traex"
+
+[roles.tester]
+agent = "traex"

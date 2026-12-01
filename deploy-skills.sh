@@ -11,6 +11,7 @@ usage() {
   无选项            部署（幂等，可重复执行）
   -n, --dry-run     只预览，不修改文件
   --no-claude       不向 Claude Code 的 skill 目录建立桥接
+  --default-flow    部署轻量 launcher/角色配置/模板，并启用各 CLI 默认入口
   -h, --help        显示本帮助
 
 目标目录:
@@ -22,10 +23,12 @@ EOF
 
 DRY_RUN=0
 NO_CLAUDE=0
+DEFAULT_FLOW=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -n|--dry-run) DRY_RUN=1 ;;
     --no-claude)  NO_CLAUDE=1 ;;
+    --default-flow) DEFAULT_FLOW=1 ;;
     -h|--help)    usage; exit 0 ;;
     *)            printf '未知参数: %s\n\n' "$1" >&2; usage >&2; exit 1 ;;
   esac
@@ -35,7 +38,7 @@ done
 REPO_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILLS_SRC="$REPO_DIR/skills"
 SKILLS_DST="${SKILLS_DIR:-$HOME/.agents/skills}"
-TRAE_DST="${TRAE_SKILLS_DIR:-$HOME/.trae/skills}"
+TRAE_DST="${TRAE_SKILLS_DIR:-${TRAE_HOME:-$HOME/.trae}/skills}"
 CLAUDE_DST="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 
 step() { printf '\n==> %s\n' "$*"; }
@@ -80,6 +83,17 @@ deploy_to_dir() {
   done
 }
 
+# Validate runtime and routing before enabling the default flow or changing skill links.
+if [ "$DEFAULT_FLOW" -eq 1 ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    "$REPO_DIR/deploy-herdr.sh" --simple-only --dry-run
+  else
+    "$REPO_DIR/deploy-herdr.sh" --simple-only --dry-run >/dev/null
+    PYTHONDONTWRITEBYTECODE=1 python3 "$REPO_DIR/scripts/deploy_default_flow.py" --dry-run >/dev/null
+    "$REPO_DIR/deploy-herdr.sh" --simple-only
+  fi
+fi
+
 step "部署 skills 到通用目录"
 printf '    源:   %s\n    目标: %s\n' "$SKILLS_SRC" "$SKILLS_DST"
 if [ -d "$SKILLS_SRC" ]; then
@@ -112,6 +126,15 @@ elif [ "$CLAUDE_DST" = "$SKILLS_DST" ]; then
   skip_ "Claude 目录与通用目录相同"
 else
   deploy_to_dir "$SKILLS_SRC" "$CLAUDE_DST" "$SKILLS_DST" "Claude"
+fi
+
+if [ "$DEFAULT_FLOW" -eq 1 ]; then
+  step "部署 Agent CLI 全局默认工作流指令"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 "$REPO_DIR/scripts/deploy_default_flow.py" --dry-run
+  else
+    PYTHONDONTWRITEBYTECODE=1 python3 "$REPO_DIR/scripts/deploy_default_flow.py"
+  fi
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then

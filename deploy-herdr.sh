@@ -12,7 +12,8 @@ usage() {
   -n, --dry-run     只预览，不修改文件或切换 layout
   --allow-dirty     显式部署带独立身份的 development release
   --no-switch       部署后不切换到 emacs-main layout
-  --models-only     仅部署共享模型工具、策略与 generic templates
+  --simple-only     仅部署轻量 launcher、角色配置、generic templates 与配置面板
+  --models-only     --simple-only 的兼容名称
   rollback TARGET   回滚到精确 retained receipt 或 release
   recover --complete OPERATION_ID
   recover --rollback OPERATION_ID
@@ -87,7 +88,7 @@ while [ "$#" -gt 0 ]; do
     -n|--dry-run) DRY_RUN=1 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
     --no-switch)  NO_SWITCH=1 ;;
-    --models-only) MODELS_ONLY=1 ;;
+    --simple-only|--models-only) MODELS_ONLY=1 ;;
     -h|--help)    usage; exit 0 ;;
     *)            printf '未知参数: %s\n\n' "$1" >&2; usage >&2; exit 1 ;;
   esac
@@ -107,7 +108,7 @@ HERDR_KEYS_DST="${HERDR_KEYS_FILE:-$HERDR_APP_DST/keys.json}"
 HERDR_PROGRAMS_DST="${HERDR_PROGRAMS_FILE:-$HERDR_APP_DST/programs.json}"
 HERDR_CORE_DST="${HERDR_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core}"
 GENERIC_TEMPLATES_DST="${HERDR_TEMPLATES_DIR:-$HERDR_CORE_DST/templates}"
-MODEL_POLICY_DST="${OPCFLOW_MODEL_POLICY_DST:-${XDG_CONFIG_HOME:-$HOME/.config}/opcflow/agent-model-policy.toml}"
+MODEL_POLICY_DST="${OPCFLOW_AGENTS_ROLE_CONFIG:-${OPCFLOW_MODEL_POLICY_DST:-${XDG_CONFIG_HOME:-$HOME/.config}/opcflow/agents_role.toml}}"
 MODEL_BIN_DIR="${OPCFLOW_MODEL_BIN_DIR:-$HOME/.local/bin}"
 
 step() { printf '\n==> %s\n' "$*"; }
@@ -232,18 +233,50 @@ link_generic_template() {
   fi
 }
 
-step "部署共享 Agent 模型工具与策略"
-model_tool_src="$REPO_DIR/scripts/agent-model-policy.py"
-model_policy_src="$REPO_DIR/config/agent-model-policy.toml"
+step "部署原生 Agent launcher 与角色配置"
+model_tool_src="$REPO_DIR/scripts/agent_launcher.py"
+model_policy_src="$REPO_DIR/config/agents-role.example.toml"
 if [ ! -f "$model_tool_src" ] || [ ! -f "$model_policy_src" ]; then
-  printf '共享模型工具或策略源码缺失\n' >&2
+  printf '原生 launcher 或角色配置源码缺失\n' >&2
   exit 2
 fi
-# Reject collisions before changing any model deployment path.
-for model_dst in "$MODEL_BIN_DIR/opc-agent-model" "$MODEL_POLICY_DST"; do
-  if [ "$model_dst" = "$MODEL_POLICY_DST" ]; then model_src="$model_policy_src"; else model_src="$model_tool_src"; fi
+# Validate and preserve existing user configuration before any deployment writes.
+if [ -e "$MODEL_POLICY_DST" ] || [ -L "$MODEL_POLICY_DST" ]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$REPO_DIR/scripts" "$MODEL_POLICY_DST" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from agent_launcher import _read, _validate
+path = Path(sys.argv[2])
+_validate(_read(path), path)
+PY
+fi
+# The lightweight deployment owns canonical links for both the configuration
+# panel and its toolbar entry. Reject every collision before any deploy write.
+for lightweight_name in flow-roles quick-tabs; do
+  lightweight_src="$MODS_SRC/$lightweight_name"
+  lightweight_dst="$MODS_DST/$lightweight_name"
+  if [ -d "$lightweight_src" ] && { { [ -e "$lightweight_dst" ] && [ ! -L "$lightweight_dst" ]; } || { [ -L "$lightweight_dst" ] && [ "$(readlink "$lightweight_dst")" != "$lightweight_src" ]; }; }; then
+    printf '轻量 Herdr mod 目标已有其他内容或链接，未覆盖: %s\n' "$lightweight_dst" >&2
+    exit 2
+  fi
+done
+# Only the retired link owned by this repository is eligible for cleanup.
+legacy_policy_dst="$(dirname "$MODEL_POLICY_DST")/agent-model-policy.toml"
+legacy_policy_owned=0
+if [ "$legacy_policy_dst" != "$MODEL_POLICY_DST" ]; then
+  if [ -L "$legacy_policy_dst" ] && [ "$(readlink "$legacy_policy_dst")" = "$REPO_DIR/config/agent-model-policy.toml" ] && [ ! -e "$legacy_policy_dst" ]; then
+    legacy_policy_owned=1
+  elif [ ! -e "$MODEL_POLICY_DST" ] && [ ! -L "$MODEL_POLICY_DST" ] && { [ -e "$legacy_policy_dst" ] || [ -L "$legacy_policy_dst" ]; }; then
+    printf '旧角色配置需先迁移到 schema 3，未修改任何部署目标: %s\n' "$legacy_policy_dst" >&2
+    exit 2
+  fi
+fi
+# Reject launcher collisions before changing any deployment path.
+for model_dst in "$MODEL_BIN_DIR/opc-agent-model"; do
+  model_src="$model_tool_src"
   if [ -e "$model_dst" ] && [ ! -L "$model_dst" ] && { [ ! -f "$model_dst" ] || ! cmp -s "$model_src" "$model_dst"; }; then
-    printf '共享模型部署目标存在不同内容，未覆盖: %s\n' "$model_dst" >&2
+    printf '原生 launcher 部署目标存在不同内容，未覆盖: %s\n' "$model_dst" >&2
     exit 2
   fi
 done
@@ -261,15 +294,32 @@ for model_name in dev review test; do
 done
 [ -d "$MODEL_BIN_DIR" ] || do_mkdir "$MODEL_BIN_DIR"
 [ -d "$(dirname "$MODEL_POLICY_DST")" ] || do_mkdir "$(dirname "$MODEL_POLICY_DST")"
-link_file_path "$model_tool_src" "$MODEL_BIN_DIR/opc-agent-model" "shared model tool"
-link_file_path "$model_policy_src" "$MODEL_POLICY_DST" "shared model policy"
+link_file_path "$model_tool_src" "$MODEL_BIN_DIR/opc-agent-model" "native agent launcher"
+if [ -e "$MODEL_POLICY_DST" ] || [ -L "$MODEL_POLICY_DST" ]; then
+  skip_ "保留现有 schema 3 角色配置: $MODEL_POLICY_DST"
+else
+  link_file_path "$model_policy_src" "$MODEL_POLICY_DST" "agent role configuration"
+fi
+
+if [ "$legacy_policy_owned" -eq 1 ]; then
+  do_rm "$legacy_policy_dst"
+  done_ "清理仓库所有的旧失效配置链接: $legacy_policy_dst"
+fi
 
 if [ "$MODELS_ONLY" -eq 1 ]; then
+  for lightweight_name in flow-roles quick-tabs; do
+    lightweight_src="$MODS_SRC/$lightweight_name"
+    lightweight_dst="$MODS_DST/$lightweight_name"
+    if [ -d "$lightweight_src" ]; then
+      [ -d "$MODS_DST" ] || do_mkdir "$MODS_DST"
+      link_path "$lightweight_src" "$lightweight_dst" "轻量 mod: $lightweight_name"
+    fi
+  done
   [ -d "$GENERIC_TEMPLATES_DST" ] || do_mkdir "$GENERIC_TEMPLATES_DST"
   for model_name in dev review test; do
     link_generic_template "$GENERIC_TEMPLATES_SRC/$model_name.md" "$GENERIC_TEMPLATES_DST/$model_name.md" "$model_name"
   done
-  done_ "共享模型部署完成；未启动 agent 或切换 layout"
+  done_ "原生 launcher 部署完成；未启动 agent 或切换 layout"
   exit 0
 fi
 

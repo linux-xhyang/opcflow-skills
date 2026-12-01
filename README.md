@@ -20,12 +20,21 @@ skills 由专用脚本部署；`deploy-herdr.sh` 分别管理 Herdr app 配置�
 ./deploy-skills.sh             # 部署仓库 skills 与 TRAE/Claude Code 桥接
 ./deploy-skills.sh --dry-run   # 预览 skill deploy
 ./deploy-skills.sh --no-claude # 不创建 Claude Code 桥接
+./deploy-skills.sh --default-flow # 同时部署各 Agent CLI 的全局默认工作流入口
 ```
 
 部署会把 `skills/*` 软链接到 `~/.agents/skills`（可用 `SKILLS_DIR` 覆盖），
 再分别在 `~/.trae/skills` 与 `~/.claude/skills` 创建桥接链接；TRAE 目录可用
 `TRAE_SKILLS_DIR` 覆盖。脚本幂等；遇到非本仓库管理的同名文件或目录会跳过并
 告警，不会覆盖用户内容。
+
+默认工作流规则源为 `config/agents/herdr-flow-default.md`，通过软链接由 TRAE、
+Codex、Claude Code、OpenCode、Aider 的全局入口引用。规则与现有用户指令增量合并，
+修改前备份，重复部署幂等。`./deploy-skills.sh --default-flow` 同时部署轻量
+launcher、角色配置、模板和技能；可先加 `--dry-run` 预览。也可单独执行
+`python3 scripts/deploy_default_flow.py --dry-run` 或选择 `--cli codex` 等入口。
+加载路径、绕过方式和当前 Coordinator 能力边界见
+[默认工作流配置说明](docs/herdr-flow/DEFAULT_WORKFLOW_ROUTING.md)。
 
 ### 第三方 skills
 
@@ -120,12 +129,12 @@ Sessions 与 Continue 共用目标机器上的 Rust helper。远端 Markdown 快
 
 ## Herdr Workflow
 
-`herdr-flow-simple-orchestrator` 的共享模型策略支持本轮/角色覆盖和已有会话原地换模。
-角色池按 Coordinator 线程、Workspace、逻辑角色跨 run 复用，追加任务统一通过
-`opc-agent-model task` 投递；busy 等待，完成 run 后保留角色。
+`herdr-flow-simple-orchestrator` 使用原生 hook + hc 编排，薄 launcher 按全局/项目
+配置选择 agent 和 model。角色按 parent terminal、Workspace、逻辑角色跨 run 复用，
+追加任务用原生 `hc run/send/wait` 投递；busy 等待，完成后保留角色。
 公共工具与 generic templates 可独立部署：`./deploy-herdr.sh --models-only`。
 配置、命令和实际模块框架见
-[共享 Agent 模型策略使用说明](docs/herdr-flow/SHARED_AGENT_MODEL_POLICY.md)。
+[原生 Agent 角色配置使用说明](docs/herdr-flow/SIMPLE_FLOW_CONFIGURATION.md)。
 
 ### 目录
 
