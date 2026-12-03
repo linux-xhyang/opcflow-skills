@@ -92,6 +92,18 @@ test("Space identity and stale generation protect responses", () => {
   assert.equal(responseIsCurrent(remote, remote, 3, 3), true);
 });
 
+test("active target prefers a live Space pane cwd over a stale Space folder", () => {
+  const spaces = [{ id: "s", active: true, machine: null, folder: "/stale", name: "P",
+    tabs: [{ id: "tab1", active: true }, { id: "tab2" }] }];
+  const panes = [
+    { pane: "p2", tab: "tab2", cwd: "/repo/b" },
+    { pane: "p1", tab: "tab1", cwd: "/repo/a" },
+  ];
+  assert.equal(activeTarget(spaces, panes, { space: "s", pane: "p2", cwd: "/repo/b" }).workspace, "/repo/b");
+  assert.equal(activeTarget(spaces, panes, null).workspace, "/repo/a");
+  assert.equal(activeTarget(spaces, [], null).workspace, "/stale");
+});
+
 test("catalog response validation is separate and rejects unsafe selectors", () => {
   const valid = { schema_version: 1, op: "models", agent: "codex", status: "cached",
     source: "Codex account cache", freshness: "now", complete: false, message: "partial",
@@ -126,7 +138,10 @@ const dropdownSource = readFileSync(new URL("./dropdown.js", import.meta.url), "
 
 function controllerFixture(handler, { immediate = false } = {}) {
   let spaceList = [{ id: "local", name: "Local", active: true, machine: null, folder: "/work" }];
+  let paneList = [];
+  let focus = null;
   const calls = [];
+  const renderProps = [];
   const traces = new Map();
   const element = (kind) => {
     const state = { kind, calls: [], childNodes: [] };
@@ -165,13 +180,18 @@ function controllerFixture(handler, { immediate = false } = {}) {
     div: () => element("div"), h_flex: () => element("h_flex"), v_flex: () => element("v_flex"),
     Select: { new: (id) => { const node = element("select"); traces.set(id, node); return node; } },
     Popup: { new: () => element("popup") },
+    ScrollHandle: { new: () => {
+      const calls = [];
+      return { calls, scroll_to_item: (index) => { calls.push({ method: "scroll_to_item", args: [index] }); } };
+    } },
   };
   const dropdown = runInNewContext(`${dropdownSource}\n({createDropdown, renderDropdown, selectableIndex});`, uiGlobals);
   const { createDropdown, renderDropdown } = dropdown;
+  const captureRenderDropdown = (props) => { renderProps.push(props); return renderDropdown(props); };
   const FlowRoles = runInNewContext(`${source}\nFlowRoles;`, {
     View: class {}, InputState, Input: { new: () => element("input") }, ...uiGlobals,
-    createBackend, createDropdown, renderDropdown, ROLES, activeTarget, changesFromDraft,
-    responseIsCurrent, spaces: () => spaceList, notify() {},
+    createBackend, createDropdown, renderDropdown: captureRenderDropdown, ROLES, activeTarget, changesFromDraft,
+    responseIsCurrent, spaces: () => spaceList, panes: () => paneList, focused: () => focus, notify() {},
     theme: () => ({
       border: "border", dim: "dim", foreground: "fg", selected: "selected", raised: "raised",
       solid: "solid", solid_foreground: "solid-fg", surface: "surface", ansi1: "red", ansi2: "green",
@@ -208,8 +228,10 @@ function controllerFixture(handler, { immediate = false } = {}) {
     while (running.length) await running.shift();
   }
   return {
-    view, cx, calls, drain, traces, dropdown,
+    view, cx, calls, drain, traces, dropdown, renderProps,
     setSpaces(next) { spaceList = next; },
+    setPanes(next) { paneList = next; },
+    setFocus(next) { focus = next; },
   };
 }
 
@@ -264,6 +286,26 @@ test("controller exercises preview then save with preview revision", async () =>
   assert.equal(fixture.view.data.revision.target.digest, "sha256:saved");
 });
 
+test("save without a prior preview runs preview then save", async () => {
+  const ops = [];
+  const fixture = controllerFixture((_target, request) => {
+    ops.push(request.op);
+    if (request.op === "preview") return response("project", "preview");
+    if (request.op === "save") return response("project", "saved");
+    throw new Error(`unexpected ${request.op}`);
+  });
+  editDeveloper(fixture.view);
+  fixture.view.render(fixture.cx);
+  const saveButton = fixture.traces.get("roles-save");
+  assert(saveButton.calls.some((call) => call.method === "disabled" && call.args[0] === false),
+    "dirty save must be enabled before preview");
+  fixture.view.save(fixture.cx);
+  await fixture.drain();
+  assert.deepEqual(ops, ["preview", "save"]);
+  assert.equal(fixture.view.saving, false);
+  assert.equal(fixture.view.data.revision.target.digest, "sha256:saved");
+});
+
 test("queued save retains captured project scope while scope transition clears state", async () => {
   const fixture = controllerFixture((_target, request) => {
     if (request.op === "preview" || request.op === "save") return response("project", request.op);
@@ -284,6 +326,21 @@ test("queued save retains captured project scope while scope transition clears s
   assert.equal(fixture.view.scope, "global");
   assert.equal(fixture.view.data.scope, "global");
   assert.equal(fixture.view.saving, false);
+});
+
+test("project target follows live pane cwd instead of the stale Space folder", async () => {
+  const fixture = controllerFixture((selected, request) => {
+    if (request.op === "read") return response("project", "live-read", selected.workspace);
+    throw new Error(`unexpected ${request.op}`);
+  });
+  fixture.setSpaces([{ id: "local", name: "Local", active: true, machine: null, folder: "/stale",
+    tabs: [{ id: "tab1", active: true }] }]);
+  fixture.setPanes([{ pane: "p1", tab: "tab1", cwd: "/live/repo" }]);
+  fixture.view.syncTarget(fixture.cx);
+  await fixture.drain();
+  assert.equal(fixture.view.target.workspace, "/live/repo");
+  assert.equal(fixture.calls[0].target.workspace, "/live/repo");
+  assert.equal(fixture.view.data.workspace, "/live/repo");
 });
 
 test("refresh after conflict rebases partial inherit/native intents and requires re-preview", async () => {
@@ -347,11 +404,18 @@ test("native dropdown rendering is bounded and keeps header/footer actions", () 
   const fixture = controllerFixture(() => response());
   fixture.view.data.agents = Array.from({ length: 24 }, (_, index) => `agent-${index}-${"x".repeat(56)}`);
   renderDeveloper(fixture);
-  for (const id of ["role-developer-agent-list", "role-developer-model-list"]) {
-    const list = fixture.traces.get(id);
+  for (const id of ["role-developer-agent", "role-developer-model"]) {
+    const list = fixture.traces.get(`${id}-list`);
     assert(list);
-    assert(list.calls.some((call) => call.method === "max_h" && call.args[0] === 220));
-    assert(list.calls.some((call) => call.method === "overflow_y_scrollbar"));
+    const scrollChild = fixture.traces.get(`${id}-scroll`);
+    assert(scrollChild);
+    assert(scrollChild.calls.some((call) => call.method === "overflow_y_scrollbar"));
+    assert(scrollChild.calls.some((call) => call.method === "track_scroll"));
+    const wheel = list.calls.find((call) => call.method === "on_scroll_wheel");
+    assert(wheel, `${id}-list must register an on_scroll_wheel handler`);
+    let stopped = false;
+    wheel.args[0]({}, { stop_propagation() { stopped = true; } });
+    assert.equal(stopped, true, `${id}-list wheel handler must stop propagation`);
   }
   fixture.view.target = { ...fixture.view.target, workspace: `/${"very-long/".repeat(30)}` };
   fixture.view.render(fixture.cx);
@@ -362,6 +426,20 @@ test("native dropdown rendering is bounded and keeps header/footer actions", () 
   assert(fixture.traces.has("scope-trigger"));
   assert(fixture.traces.has("roles-preview"));
   assert(fixture.traces.has("roles-save"));
+});
+
+test("arrow down advances the highlight and reveals it via scroll_to_item", () => {
+  const fixture = controllerFixture(() => response());
+  renderDeveloper(fixture);
+  const draft = fixture.view.drafts.get("developer");
+  draft.agentSelect.index = 0;
+  const list = fixture.traces.get("role-developer-agent-list");
+  const key = list.calls.find((call) => call.method === "on_key_down").args[0];
+  key({ key: "down" }, fixture.cx);
+  assert.equal(draft.agentSelect.index, 1);
+  const scrollCalls = draft.agentSelect.scroll.calls.filter((call) => call.method === "scroll_to_item");
+  assert(scrollCalls.some((call) => call.args[0] === 1),
+    "arrow down must scroll_to_item the newly highlighted index");
 });
 
 test("inherit model label follows draft-selected agent before and after preview", () => {
@@ -381,7 +459,7 @@ test("inherit model label follows draft-selected agent before and after preview"
   assert.equal(fixture.view.modelOptions(row, draft)[0].label, "继承 · codex-default");
 });
 
-test("existing explicit model is preserved as current Custom input", () => {
+test("existing explicit model reopens as its saved selector, not Custom", () => {
   const fixture = controllerFixture(() => response());
   for (const data of [fixture.view.data, fixture.view.baseData]) {
     const row = data.roles.find((candidate) => candidate.role === "developer");
@@ -389,21 +467,17 @@ test("existing explicit model is preserved as current Custom input", () => {
     row.configured.model = { kind: "set", value: "private/custom-model" };
   }
   fixture.view.resetDrafts(fixture.cx);
+  const row = fixture.view.data.roles.find((candidate) => candidate.role === "developer");
   const draft = fixture.view.drafts.get("developer");
   assert.equal(draft.modelKind, "set");
-  assert.equal(draft.modelCustom, true);
+  assert.equal(draft.modelCustom, false);
   assert.equal(draft.model.value(), "private/custom-model");
   renderDeveloper(fixture);
-  assert(fixture.traces.has("role-developer-model-custom"));
-  clickTrace(fixture.traces.get("role-developer-agent-option-1"), fixture.cx);
-  assert.equal(draft.agent, "codex");
-  assert.equal(draft.modelKind, "set");
-  assert.equal(draft.model.value(), "private/custom-model");
-  assert.equal(fixture.view.editIntents().developer.model, undefined);
-  const version = fixture.view.draftVersion;
-  renderDeveloper(fixture);
-  clickTrace(fixture.traces.get("role-developer-agent-option-1"), fixture.cx);
-  assert.equal(fixture.view.draftVersion, version, "reselecting the same agent does not edit the draft");
+  assert(!fixture.traces.has("role-developer-model-custom"));
+  assert(fixture.view.modelOptions(row, draft).some((option) => option.value === "model:private/custom-model"));
+  const modelProps = fixture.renderProps.find((props) => props.id === "role-developer-model");
+  assert.equal(modelProps.value, "model:private/custom-model");
+  assert.equal(modelProps.label, "private/custom-model");
 });
 
 test("dropdown state keeps two persistent focus handles and skips disabled options", () => {

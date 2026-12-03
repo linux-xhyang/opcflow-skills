@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { h_flex, Input, InputState, v_flex } from "gpui-base";
-import { checking, exec, notify, spaces, theme } from "herdr";
+import { checking, exec, focused, notify, panes, spaces, theme } from "herdr";
 import { createBackend } from "./backend.js";
 import { ROLES, activeTarget, changesFromDraft, responseIsCurrent } from "./model.js";
 import { createDropdown, renderDropdown } from "./dropdown.js";
@@ -22,7 +22,7 @@ export default class FlowRoles extends View {
   init(_props, cx) {
     this.backend = createBackend(exec);
     this.scope = "project";
-    this.target = activeTarget(spaces());
+    this.target = activeTarget(spaces(), panes(), focused());
     this.data = null;
     this.baseData = null;
     this.drafts = new Map();
@@ -34,6 +34,7 @@ export default class FlowRoles extends View {
     this.draftVersion = 0;
     this.previewVersion = -1;
     this.saveRevision = null;
+    this.saveAfterPreview = false;
     this.scopeSelect = createDropdown(cx);
     this.catalogs = new Map();
     this.catalogPending = new Map();
@@ -41,7 +42,7 @@ export default class FlowRoles extends View {
   }
 
   currentTarget() {
-    return activeTarget(spaces());
+    return activeTarget(spaces(), panes(), focused());
   }
 
   resetDrafts(cx, intents = null) {
@@ -64,7 +65,7 @@ export default class FlowRoles extends View {
         model,
         acceptedModelValue: model.value(),
         revertingModelValue: null,
-        modelCustom: modelKind === "set",
+        modelCustom: false,
         agentSelect: createDropdown(cx),
         modelSelect: createDropdown(cx),
       };
@@ -166,7 +167,12 @@ export default class FlowRoles extends View {
         this.saveRevision = response.revision;
         this.previewVersion = version;
         this.notice = "预览已更新；确认后保存";
+        if (this.saveAfterPreview) {
+          this.saveAfterPreview = false;
+          this.performSave(cx);
+        }
       } catch (error) {
+        this.saveAfterPreview = false;
         if (responseIsCurrent(target, this.currentTarget(), generation, this.generation))
           this.error = errorText(error);
       } finally {
@@ -178,7 +184,18 @@ export default class FlowRoles extends View {
   }
 
   save(cx) {
-    if (!this.data || this.saving || this.previewVersion !== this.draftVersion) return;
+    if (!this.data || this.saving || this.loading) return;
+    const changes = changesFromDraft(this.baseData.roles, this.drafts);
+    if (!Object.keys(changes).length) return;
+    if (this.previewVersion !== this.draftVersion) {
+      this.saveAfterPreview = true;
+      this.requestPreview(cx);
+      return;
+    }
+    this.performSave(cx);
+  }
+
+  performSave(cx) {
     const changes = changesFromDraft(this.baseData.roles, this.drafts);
     if (!Object.keys(changes).length) return;
     const target = this.target;
@@ -211,12 +228,14 @@ export default class FlowRoles extends View {
     cx.notify();
   }
 
-  button(id, label, selected, action, t, primary = false) {
+  button(id, label, selected, action, t, primary = false, disabled = false) {
     return div().id(id).px(7).h(25).rounded(5).text_size(10.5).items_center().cursor_pointer()
       .bg(primary ? t.solid : selected ? t.selected : t.raised)
-      .text_color(primary ? t.solid_foreground : t.foreground)
-      .hover((element) => element.opacity(0.84))
-      .on_click((_event, cx) => action(cx)).child(label);
+      .text_color(disabled ? t.dim : primary ? t.solid_foreground : t.foreground)
+      .disabled(disabled)
+      .opacity(disabled ? 0.55 : 1)
+      .hover((element) => element.opacity(disabled ? 0.55 : 0.84))
+      .on_click((_event, cx) => { if (!disabled) action(cx); }).child(label);
   }
 
   refresh(cx) {
@@ -236,6 +255,7 @@ export default class FlowRoles extends View {
     this.loading = false;
     this.saving = false;
     this.saveRevision = null;
+    this.saveAfterPreview = false;
     this.previewVersion = -1;
     this.draftVersion = 0;
     this.error = null;
@@ -380,7 +400,7 @@ export default class FlowRoles extends View {
     this.syncTarget(cx);
     const target = this.currentTarget();
     const dirty = Boolean(this.baseData && Object.keys(changesFromDraft(this.baseData.roles, this.drafts)).length);
-    const canSave = dirty && this.previewVersion === this.draftVersion && !this.loading && !this.saving;
+    const canSave = dirty && !this.loading && !this.saving;
     return v_flex().size_full().min_h(0).bg(t.surface).text_color(t.foreground).text_size(12)
       .child(h_flex().h(42).px(10).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().child("Flow roles"))
@@ -403,6 +423,6 @@ export default class FlowRoles extends View {
         .child(div().id("roles-footer-status").flex_1().min_w(0).truncate().text_size(10).text_color(this.error ? t.ansi1 : this.notice ? t.ansi2 : t.dim)
           .child(this.error || this.notice || (this.data ? `${this.data.target.path}${this.data.target.symlink ? ` → ${this.data.target.canonical_path}` : ""}` : "读取目标 Space 配置")))
         .child(this.button("roles-preview", this.loading ? "预览中…" : "预览", false, (cx) => this.requestPreview(cx), t))
-        .child(this.button("roles-save", this.saving ? "保存中…" : "保存", canSave, (cx) => this.save(cx), t, canSave)));
+        .child(this.button("roles-save", this.saving ? "保存中…" : "保存", canSave, (cx) => this.save(cx), t, canSave, !canSave)));
   }
 }

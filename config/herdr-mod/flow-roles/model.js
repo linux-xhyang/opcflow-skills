@@ -2,15 +2,34 @@ export const ROLES = Object.freeze([
   "coordinator", "researcher", "scope", "document", "developer", "reviewer", "tester",
 ]);
 
-export function activeTarget(spaceList) {
+function liveWorkspace(space, paneList, focus) {
+  const tabs = space?.tabs ?? [];
+  const tabIds = new Set(tabs.map((tab) => tab.id));
+  const panes = (paneList ?? []).filter((pane) =>
+    tabIds.has(pane.tab) && typeof pane.cwd === "string" && pane.cwd.startsWith("/"));
+  if (!panes.length) return null;
+  const focusedPane = focus?.pane ? panes.find((pane) => pane.pane === focus.pane) : null;
+  if (focusedPane) return focusedPane.cwd;
+  if (focus?.space === space?.id && focus?.pane === null &&
+      typeof focus?.cwd === "string" && focus.cwd.startsWith("/")) return focus.cwd;
+  const activeTab = tabs.find((tab) => tab.active)?.id;
+  const active = activeTab ? panes.find((pane) => pane.tab === activeTab) : null;
+  if (active) return active.cwd;
+  const order = new Map(tabs.map((tab, index) => [tab.id, index]));
+  return panes.slice().sort((a, b) => (order.get(a.tab) ?? 0) - (order.get(b.tab) ?? 0))[0].cwd;
+}
+
+export function activeTarget(spaceList, paneList = [], focus = null) {
   const space = spaceList.find((candidate) => candidate.active);
   if (!space) return null;
+  const machine = space.machine ?? null;
+  const workspace = liveWorkspace(space, paneList, focus) || space.folder || null;
   return Object.freeze({
-    key: JSON.stringify([space.id, space.machine ?? null, space.folder ?? ""]),
+    key: JSON.stringify([space.id, machine, workspace ?? ""]),
     space: space.id,
     name: space.name,
-    machine: space.machine ?? null,
-    workspace: space.folder || null,
+    machine,
+    workspace,
   });
 }
 

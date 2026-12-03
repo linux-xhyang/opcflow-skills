@@ -426,7 +426,7 @@ class AgentRoleEditorTest(unittest.TestCase):
         home = self.root / "codex-home"; home.mkdir()
         (home / "models_cache.json").write_text(json.dumps({
             "fetched_at": "fresh", "identity": {"secret": "not returned"},
-            "models": [{"slug": "listed", "display_name": "Listed", "visibility": "list"},
+            "models": [{"slug": "listed", "display_name": "Ferry GPT-6.2-Astra 排331", "visibility": "list"},
                        {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"}],
         }))
         config = launcher.load_config(self.workspace, self.global_config)
@@ -436,6 +436,7 @@ class AgentRoleEditorTest(unittest.TestCase):
         self.assertEqual(catalog["status"], "cached")
         self.assertEqual(catalog["freshness"], "fresh")
         self.assertEqual([item["value"] for item in catalog["models"]], ["listed"])
+        self.assertEqual(catalog["models"][0]["label"], "Ferry GPT-6.2-Astra")
         self.assertNotIn("identity", json.dumps(catalog))
 
     def test_claude_gateway_cache_and_help_alias_fallback(self):

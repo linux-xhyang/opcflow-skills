@@ -541,6 +541,13 @@ def _save_editor(config, loaded_revision, scope, changes, expected_revision):
                 temporary.unlink(missing_ok=True)
 
 
+def _codex_label(raw):
+    """Codex display_name may carry a trailing '排N' suffix; strip it before showing."""
+    trimmed = (raw or '').strip()
+    label = re.sub(r'\s*排\d+\s*$', '', trimmed).strip()
+    return label or trimmed
+
+
 def _catalog_item(value, label, selectable=True, kind='model'):
     return {'value': value if selectable else None, 'label': label,
             'selectable': selectable, 'kind': kind}
@@ -626,7 +633,7 @@ def discover_models(config, agent):
             entries = payload.get('models') if isinstance(payload, dict) else None
             if not isinstance(entries, list):
                 raise PolicyError('model catalog cache is unavailable or malformed')
-            items = [_catalog_item(entry['slug'], entry.get('display_name') or entry['slug'])
+            items = [_catalog_item(entry['slug'], _codex_label(entry.get('display_name') or entry['slug']))
                      for entry in entries if isinstance(entry, dict)
                      and entry.get('visibility') == 'list' and isinstance(entry.get('slug'), str)
                      and entry['slug'].strip()]
