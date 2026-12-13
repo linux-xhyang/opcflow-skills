@@ -14,6 +14,7 @@ mods 的 JavaScript 在本机 Herdr App 中执行；`exec(..., {on: machine})` �
 | [quick-tabs](quick-tabs/README.md) | 顶部 tabs/panel controls | tabs 切换、滚轮切换；固定 `+ / Quick Commands / Flow roles / Files / Changes` 顺序，按 Space 记忆 panel；Flow roles 独立打开 overlay | 使用同一 UI；Changes 是 Herdr 自带 renderer，不是本目录的 mod |
 | [quick-commands](quick-commands/README.md) | 顶部 Quick Commands | 按 Space 保存、搜索、增删改 Shell 命令和 Agent 首条提示词；点击后新建 tab | 目标是当前 Space 的 machine；agent CLI 在该 host 动态探测，跨 host 的 peek 焦点不改变执行主机 |
 | [flow-roles](flow-roles/README.md) | `mod.open:flow-roles` | 展示及编辑 Simple Flow 全局/项目角色 agent、model 与继承来源，预览后保存 | 使用当前 Space 的目标机器与源 workspace；远端需要已部署 launcher，保存不影响工作中的 worker |
+| [specs](specs/README.md) | 工具栏 Specs，或 `mod.open:specs` | 管理本地 SDD 需求目录、元数据、可选 active、回收站及静态索引 | 第一版仅支持本地项目；文件操作使用本地 `opc-specs` 后端 |
 | [emacs-files](emacs-files/README.md) | Files 目录树 | 目录展开、Git 状态标记、单击普通文件交给 Emacs | 在源机器列目录/校验文件；本机 Emacs 通过 TRAMP 打开原文件，包括 Markdown |
 | [emacs-terminal-link](emacs-terminal-link/README.md) | 终端 Cmd-click；其他平台 Ctrl-click | 接管 Herdr 已检测到的文本、代码、shader、Markdown、配置等路径，保留行列 | 解析原 terminal 的路径和 cwd，经本机 emacsclient 打开 TRAMP 文件 |
 | [emacs-terminal-menu](emacs-terminal-menu/README.md) | 选择路径后右键 | 在 Emacs 打开 GUI 真正选中的路径；支持绝对、相对、裸文件名和跨行选择 | 绑定右键 terminal；绝对路径直接打开，相对路径先显示实际解析结果再确认 |

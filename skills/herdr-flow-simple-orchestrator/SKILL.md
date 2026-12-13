@@ -26,8 +26,35 @@ A new task resumes from its recorded parent only after rechecking that identity.
 Create a unique temporary run directory and a Markdown run log. Record parent
 address + created_ms, canonical source workspace, role/terminal identities,
 tasks, report paths, delivery receipts and acceptance verdicts.
+Also record the SDD binding and input digests when bound. Use the bound spec's
+reports directory for requirement reports unless the user specifies a path.
 The configured coordinator agent is the default launch choice; an existing
 Coordinator remains the current agent, regardless of its CLI.
+
+### SDD entry gate — complete before artifacts or worker dispatch
+
+Read [SDD procedure](references/sdd.md). Every new business task, including a
+documentation-only task, executes these steps; reading rules is not binding.
+
+1. Execute `opc-specs --request JSON` with `op=bind` and the verified initiating
+   terminal. Save the complete successful JSON as `RUN/sdd-context.json`, including
+   the explicit `binding` key even when null. Log the command/result and display
+   the bound spec or ordinary mode. Do not create a final-document Output first.
+2. For each artifact, execute `op=route` with `context_file`, `kind`, `filename`
+   when needed, and an ordinary-mode `fallback_output`. Save the JSON route.
+   Its `path` is the Output. A Coordinator-chosen temporary path is a fallback,
+   never a user override. `user_output` needs the user's literal path and quote.
+3. Put the context record, route record and resolved absolute Output in every
+   worker contract. Missing SDD fields are incomplete contracts, not null mode.
+   Workers inherit these records; they do not resolve active themselves.
+
+**Entry complete when:** bind JSON has been read and persisted, every selected
+Output comes from a successful route, and the worker contract contains both
+record paths. Do not dispatch an incomplete contract. Run directories hold
+control records/logs; a bound final document belongs under the bound spec.
+Backend unavailability follows the global ordinary-task fallback with an explicit
+unavailable record; never claim bind/route succeeded. Explicit SDD output is blocked
+until its backend works. SDD supplies conventions above this native flow.
 
 For code changes, read [scope-diagrams.md](references/scope-diagrams.md), write
 and show `scope-plan.md` before implementation. Freeze its digest. Every changed
@@ -114,6 +141,16 @@ role, parent, source workspace, scope, inputs, output report, allowed commands,
 acceptance criteria and selected skill paths. Append the native completion
 instruction from that reference. Track delivery and result in a simple Markdown
 run log; unknown delivery stays unresolved until observed evidence settles it.
+Before every dispatch, check that the saved context has an explicit binding key
+and the Output equals its successful saved route. A missing SDD record is not an
+ordinary-mode decision. Workers report incomplete SDD contracts as blocked.
+
+Before accepting any artifact, execute `op=verify-output` with its saved
+`route_file` and the worker's actual absolute report path. Record the result.
+**Delivery complete when:** verification says `valid=true`, the file exists at
+the routed path, and content/other acceptance criteria pass. `READY`, idle or
+done alone is insufficient. A path mismatch cannot be accepted or retroactively
+labelled a user override. Refresh the original bound index and report any failure.
 No model switching commands, fallback queue or automatic quota retry exists.
 Edit global/project configuration for the next task; leave working tasks intact.
 

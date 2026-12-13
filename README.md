@@ -36,6 +36,11 @@ launcher、角色配置、模板和技能；可先加 `--dry-run` 预览。也�
 加载路径、绕过方式和当前 Coordinator 能力边界见
 [默认工作流配置说明](docs/herdr-flow/DEFAULT_WORKFLOW_ROUTING.md)。
 
+SDD 是 Simple Flow 之上的开发规范：以项目 `.herdr/specs` 保存本地讨论、spec、
+tickets 与验收报告，使用可选 active 和 Specs mod 管理当前需求。没有有效
+active 时普通任务照常执行。安装、使用及阶段约定见
+[SDD 使用说明](docs/herdr-flow/SDD.md)。
+
 ### 第三方 skills
 
 ```bash

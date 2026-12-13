@@ -5,15 +5,29 @@ inputs/commands. Preserve the existing dev/review/test template direction.
 
 ```text
 Logical role: ROLE. Task: concise objective.
+Flow: herdr-simple.
 Coordinator: PARENT. Source workspace: CANONICAL_SOURCE.
 Scope: exact owned paths; excluded neighboring modules.
 Inputs: accepted requirements, report paths and scope-plan digest when changing code.
+SDD context: absolute RUN/sdd-context.json, containing the entry cwd root and
+explicit binding JSON (including null). SDD route: absolute artifact-route.json,
+containing the selected mode and resolved Output. These fields are mandatory.
+Source workspace above remains the assigned code workspace.
+Use this binding throughout the task; do not re-resolve active. Record bound
+spec/ticket input digests for development/review/test. Report material input
+changes before continuing; refresh the bound index after artifact writes.
 Skills: readable SKILL.md paths applicable to this task; read before acting.
-Output: absolute REPORT path. Acceptance: observable pass conditions.
+Output: exact path from the successful saved SDD route, not a self-chosen fallback.
+Acceptance: observable pass conditions plus Coordinator verify-output valid=true.
 Commands/permissions: allowed tests and writes; explicit restrictions if relevant.
 Write the report, then execute:
 hc send PARENT "ROLE: VERDICT; report ABSOLUTE_REPORT; blockers SUMMARY"
-If blocked, write the partial report and send the reason immediately.
+If blocked with a valid routed Output, write the partial report there and send
+the reason immediately. Missing SDD context/route is reported through hc without
+writing a file to an unselected path.
+If SDD context/route is missing or unreadable, report blocked before artifact
+writes; do not guess null, bind current active, or replace Output. Read-only
+investigation may continue. Use binding and route from the original contract.
 Keep the CLI available for the next task. Do not start another agent or self-teardown.
 ```
 
@@ -39,3 +53,9 @@ Use absolute report paths accessible to the Coordinator. Native `hc send` is the
 completion message; if it fails, preserve the report and exact error. Coordinator
 may recover the result through get/read and the report without repeating the
 worker task. Hook state cannot substitute for reading the report.
+
+Coordinator builds this contract only after bind + route. A temporary path chosen
+by Coordinator is fallback_output, never user_output. User override requires the
+literal user path and quote. Collect with verify-output(route_file, actual_path)
+before accepting the worker's verdict; keep the original route across active/cwd
+changes. In explicit ordinary mode, preserve the ordinary Output without rebind.

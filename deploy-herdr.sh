@@ -235,6 +235,7 @@ link_generic_template() {
 
 step "部署原生 Agent launcher 与角色配置"
 model_tool_src="$REPO_DIR/scripts/agent_launcher.py"
+specs_tool_src="$REPO_DIR/scripts/specs.py"
 model_policy_src="$REPO_DIR/config/agents-role.example.toml"
 if [ ! -f "$model_tool_src" ] || [ ! -f "$model_policy_src" ]; then
   printf '原生 launcher 或角色配置源码缺失\n' >&2
@@ -253,7 +254,7 @@ PY
 fi
 # The lightweight deployment owns canonical links for both the configuration
 # panel and its toolbar entry. Reject every collision before any deploy write.
-for lightweight_name in flow-roles quick-tabs; do
+for lightweight_name in flow-roles quick-tabs specs; do
   lightweight_src="$MODS_SRC/$lightweight_name"
   lightweight_dst="$MODS_DST/$lightweight_name"
   if [ -d "$lightweight_src" ] && { { [ -e "$lightweight_dst" ] && [ ! -L "$lightweight_dst" ]; } || { [ -L "$lightweight_dst" ] && [ "$(readlink "$lightweight_dst")" != "$lightweight_src" ]; }; }; then
@@ -280,6 +281,10 @@ for model_dst in "$MODEL_BIN_DIR/opc-agent-model"; do
     exit 2
   fi
 done
+if { [ -L "$MODEL_BIN_DIR/opc-specs" ] && [ "$(readlink "$MODEL_BIN_DIR/opc-specs")" != "$specs_tool_src" ]; } || { [ -e "$MODEL_BIN_DIR/opc-specs" ] && [ ! -L "$MODEL_BIN_DIR/opc-specs" ] && { [ ! -f "$MODEL_BIN_DIR/opc-specs" ] || ! cmp -s "$specs_tool_src" "$MODEL_BIN_DIR/opc-specs"; }; }; then
+  printf 'specs CLI 部署目标已有其他内容或链接，未覆盖: %s\n' "$MODEL_BIN_DIR/opc-specs" >&2
+  exit 2
+fi
 for model_name in dev review test; do
   model_dst="$GENERIC_TEMPLATES_DST/$model_name.md"
   model_src="$GENERIC_TEMPLATES_SRC/$model_name.md"
@@ -295,6 +300,7 @@ done
 [ -d "$MODEL_BIN_DIR" ] || do_mkdir "$MODEL_BIN_DIR"
 [ -d "$(dirname "$MODEL_POLICY_DST")" ] || do_mkdir "$(dirname "$MODEL_POLICY_DST")"
 link_file_path "$model_tool_src" "$MODEL_BIN_DIR/opc-agent-model" "native agent launcher"
+link_file_path "$specs_tool_src" "$MODEL_BIN_DIR/opc-specs" "specs local backend"
 if [ -e "$MODEL_POLICY_DST" ] || [ -L "$MODEL_POLICY_DST" ]; then
   skip_ "保留现有 schema 3 角色配置: $MODEL_POLICY_DST"
 else
@@ -307,7 +313,7 @@ if [ "$legacy_policy_owned" -eq 1 ]; then
 fi
 
 if [ "$MODELS_ONLY" -eq 1 ]; then
-  for lightweight_name in flow-roles quick-tabs; do
+  for lightweight_name in flow-roles quick-tabs specs; do
     lightweight_src="$MODS_SRC/$lightweight_name"
     lightweight_dst="$MODS_DST/$lightweight_name"
     if [ -d "$lightweight_src" ]; then
