@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -587,6 +589,181 @@ class SpecsBackendTest(unittest.TestCase):
         self.assertIsNone(data["binding"])
         self.assertEqual(data["root"], str(nested.resolve()))
 
+    def test_overview_write_route_inputs_verify(self):
+        self.create()
+        binding = self.bind()["binding"]
+        written = cli({"op": "write", "binding": binding, "kind": "overview",
+                       "content": "# 总览\n\n## 任务\n\n任务列表。"})
+        self.assertEqual(Path(written["path"]).name, "overview.md")
+        inputs = cli({"op": "inputs", "binding": binding})["inputs"]
+        self.assertIn("overview", {item["kind"] for item in inputs})
+        route = cli({"op": "route", "context": self.bind(), "kind": "overview"})
+        self.assertEqual(route["mode"], "bound")
+        self.assertEqual(route["path"], str(Path(binding["spec_dir"]) / "overview.md"))
+        self.assertTrue(cli({"op": "verify-output", "route": route,
+                             "actual_path": route["path"]})["valid"])
+
+    def test_report_metadata_valid_writes_sidecar(self):
+        self.create()
+        binding = self.bind()["binding"]
+        meta = {"schema_version": 1, "task_id": "task-x", "role": "reviewer", "round": 1,
+                "artifact": "attempt", "verdict": "passed", "final": False}
+        written = cli({"op": "write", "binding": binding, "kind": "report",
+                       "filename": "reviewer-r1.md", "content": "# 报告", "report": meta})
+        self.assertIn("report_sidecar", written)
+        sidecar = Path(written["report_sidecar"])
+        self.assertTrue(sidecar.is_file())
+        self.assertEqual(json.loads(sidecar.read_text(encoding="utf-8"))["task_id"], "task-x")
+
+    def test_report_metadata_invalid_rejected_before_write(self):
+        self.create()
+        binding = self.bind()["binding"]
+        bad_cases = [
+            {"schema_version": 1, "task_id": "x", "role": "hacker", "round": 1, "artifact": "attempt", "verdict": "passed"},
+            {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 0, "artifact": "attempt", "verdict": "passed"},
+            {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1, "artifact": "attempt", "verdict": "passed", "final": True},
+            {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1, "artifact": "final", "verdict": "passed", "final": True},
+            {"schema_version": 1, "task_id": "x", "role": "coordinator", "round": 1, "artifact": "final", "verdict": "passed", "final": False},
+            {"schema_version": 1, "task_id": "x", "role": "coordinator", "round": 1, "artifact": "final", "verdict": "passed", "final": True, "inferred": True},
+            {"schema_version": 1, "task_id": "x", "role": "coordinator", "round": 1, "artifact": "attempt", "verdict": "passed"},
+            {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1, "artifact": "attempt", "verdict": "passed", "joined_with": ["other.md"]},
+            {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1, "artifact": "attempt", "verdict": "nope"},
+            {"schema_version": 1, "task_id": "bad id", "role": "reviewer", "round": 1, "artifact": "attempt", "verdict": "passed"},
+            {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1, "artifact": "attempt", "verdict": "passed", "supersedes": ["../escape.md"]},
+        ]
+        for index, meta in enumerate(bad_cases):
+            with self.subTest(index=index):
+                filename = f"bad-{index}.md"
+                error = cli_error({"op": "write", "binding": binding, "kind": "report",
+                                   "filename": filename, "content": "x", "report": meta})
+                self.assertTrue(error)
+                self.assertFalse((Path(binding["spec_dir"]) / "reports" / filename).exists())
+
+    def test_report_metadata_self_reference_rejected(self):
+        self.create()
+        binding = self.bind()["binding"]
+        meta = {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1,
+                "artifact": "attempt", "verdict": "passed", "final": False,
+                "supersedes": ["self.md"]}
+        error = cli_error({"op": "write", "binding": binding, "kind": "report",
+                           "filename": "self.md", "content": "x", "report": meta})
+        self.assertIn("self-reference", error)
+
+    def test_report_metadata_symlink_sidecar_rejected(self):
+        self.create()
+        binding = self.bind()["binding"]
+        reports = Path(binding["spec_dir"]) / "reports"
+        reports.mkdir(exist_ok=True)
+        outside = self.root / "outside.json"
+        outside.write_text("{}")
+        (reports / "r1.md").write_text("# 报告", encoding="utf-8")
+        (reports / "r1.md.report.json").symlink_to(outside)
+        meta = {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1,
+                "artifact": "attempt", "verdict": "passed", "final": False}
+        error = cli_error({"op": "write", "binding": binding, "kind": "report",
+                           "filename": "r1.md", "content": "新的", "report": meta})
+        self.assertIn("symlink", error)
+
+    def test_report_sidecar_symlink_preserves_document(self):
+        self.create()
+        binding = self.bind()["binding"]
+        reports = Path(binding["spec_dir"]) / "reports"
+        reports.mkdir(exist_ok=True)
+        target = reports / "r1.md"
+        target.write_text("ORIGINAL", encoding="utf-8")
+        outside = self.root / "outside.json"
+        outside.write_text("{}")
+        (reports / "r1.md.report.json").symlink_to(outside)
+        meta = {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1,
+                "artifact": "attempt", "verdict": "passed", "final": False}
+        error = cli_error({"op": "write", "binding": binding, "kind": "report",
+                           "filename": "r1.md", "content": "NEW", "report": meta})
+        self.assertIn("symlink", error)
+        self.assertEqual(target.read_text(), "ORIGINAL", "document must be preserved")
+        self.assertEqual(outside.read_text(), "{}", "outside file must be untouched")
+
+    def test_report_rewrite_without_metadata_rejected(self):
+        self.create()
+        binding = self.bind()["binding"]
+        meta = {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1,
+                "artifact": "attempt", "verdict": "passed", "final": False}
+        cli({"op": "write", "binding": binding, "kind": "report", "filename": "r1.md",
+             "content": "first", "report": meta})
+        target = Path(binding["spec_dir"]) / "reports" / "r1.md"
+        error = cli_error({"op": "write", "binding": binding, "kind": "report",
+                           "filename": "r1.md", "content": "second"})
+        self.assertIn("already has a metadata sidecar", error)
+        self.assertEqual(target.read_text(), "first")
+
+    def test_report_metadata_filename_must_be_md(self):
+        self.create()
+        binding = self.bind()["binding"]
+        meta = {"schema_version": 1, "task_id": "x", "role": "reviewer", "round": 1,
+                "artifact": "attempt", "verdict": "passed", "final": False}
+        error = cli_error({"op": "write", "binding": binding, "kind": "report",
+                           "filename": "probe.txt", "content": "x", "report": meta})
+        self.assertIn(".md", error)
+
+    def test_final_join_gate(self):
+        self.create()
+        binding = self.bind()["binding"]
+        cand = "sha256:" + "a" * 64
+
+        def attempt(role, filename, round_no=2, verdict="passed", **extra):
+            return {"schema_version": 1, "task_id": "task-a", "role": role, "round": round_no,
+                    "artifact": "attempt", "verdict": verdict, "final": False,
+                    "candidate_digest": cand, "cohort": "c1", **extra}
+
+        cli({"op": "write", "binding": binding, "kind": "report", "filename": "reviewer-r2.md",
+             "content": "r", "report": attempt("reviewer", "reviewer-r2.md")})
+        cli({"op": "write", "binding": binding, "kind": "report", "filename": "tester-r2.md",
+             "content": "t", "report": attempt("tester", "tester-r2.md")})
+        final = {"schema_version": 1, "task_id": "task-a", "role": "coordinator", "round": 2,
+                 "artifact": "final", "verdict": "passed", "final": True,
+                 "candidate_digest": cand, "cohort": "c1",
+                 "joined_with": ["reviewer-r2.md", "tester-r2.md"]}
+        written = cli({"op": "write", "binding": binding, "kind": "report",
+                       "filename": "final-task-a.md", "content": "# 最终", "report": final})
+        self.assertIn("report_sidecar", written)
+
+        bad_finals = [
+            # missing joined report
+            {**final, "joined_with": ["reviewer-r2.md", "missing.md"]},
+            # different candidate
+            {**final, "joined_with": ["reviewer-r2.md", "tester-r2.md"],
+             "candidate_digest": "sha256:" + "b" * 64},
+            # missing candidate_digest
+            {k: v for k, v in final.items() if k != "candidate_digest"},
+            # no reviewer
+            {**final, "joined_with": ["tester-r2.md"]},
+        ]
+        for index, meta in enumerate(bad_finals):
+            with self.subTest(index=index):
+                filename = f"final-bad-{index}.md"
+                error = cli_error({"op": "write", "binding": binding, "kind": "report",
+                                   "filename": filename, "content": "x", "report": meta})
+                self.assertTrue(error)
+                self.assertFalse((Path(binding["spec_dir"]) / "reports" / filename).exists())
+
+    def test_final_join_gate_rejects_failed_joined(self):
+        self.create()
+        binding = self.bind()["binding"]
+        cand = "sha256:" + "a" * 64
+        base = {"schema_version": 1, "task_id": "task-a", "round": 2,
+                "candidate_digest": cand, "cohort": "c1", "artifact": "attempt",
+                "verdict": "passed", "final": False}
+        cli({"op": "write", "binding": binding, "kind": "report", "filename": "reviewer-r2.md",
+             "content": "r", "report": {**base, "role": "reviewer"}})
+        cli({"op": "write", "binding": binding, "kind": "report", "filename": "tester-r2.md",
+             "content": "t", "report": {**base, "role": "tester", "verdict": "failed"}})
+        final = {"schema_version": 1, "task_id": "task-a", "role": "coordinator", "round": 2,
+                 "artifact": "final", "verdict": "passed", "final": True,
+                 "candidate_digest": cand, "cohort": "c1",
+                 "joined_with": ["reviewer-r2.md", "tester-r2.md"]}
+        error = cli_error({"op": "write", "binding": binding, "kind": "report",
+                           "filename": "final-task-a.md", "content": "x", "report": final})
+        self.assertIn("must be passed", error)
+
 
 class MarkdownRendererTest(unittest.TestCase):
     def test_render_escapes_all_raw_html_and_renders_structure(self):
@@ -626,6 +803,333 @@ class MarkdownRendererTest(unittest.TestCase):
         self.assertIn("<table>", html)
         self.assertIn("<code>p\\|q</code>", html)
         self.assertEqual(html.count("</td>"), 2, "two body cells, no extra column")
+
+    def test_markdown_table_wrapped_for_horizontal_scroll(self):
+        from specs import render_markdown
+        long_cell = "一段非常非常长的单元格内容" + "很长的词" * 40
+        html = render_markdown(f"| 很长的列名 | 值 |\n| --- | --- |\n| {long_cell} | 1 |")
+        self.assertIn('<div class="table-wrap">', html)
+        self.assertIn('</tbody></table></div>', html)
+        # Semantic table children are preserved inside the scroll wrapper.
+        self.assertIn("<table><thead><tr><th>", html)
+        self.assertIn("<tbody><tr><td>", html)
+
+
+class IndexHeadingTest(unittest.TestCase):
+    """Static index navigation, heading anchors and collapsed previews."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.spec_dir = self.root / "specs"
+        self.spec_dir.mkdir()
+        (self.spec_dir / "codebase.json").write_text(json.dumps({
+            "schema_version": 1, "name": "需求", "branch": "main",
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"}),
+            encoding="utf-8")
+
+    def write(self, rel, text, mode=None):
+        path = self.spec_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if mode is not None:
+            os.chmod(path, mode)
+        return path
+
+    def render(self):
+        from specs import render_index_html, _read_codebase
+        return render_index_html(self.spec_dir, "demo", _read_codebase(self.spec_dir))
+
+    def ids(self, html):
+        return re.findall(r'id="([^"]*)"', html)
+
+    def test_unique_heading_ids_with_duplicates_chinese_and_formatting(self):
+        self.write("spec.md",
+                   "# 概述\n\n## 概述\n\n## 带 **粗体** 和 `代码` 的标题\n\n## 接口\n")
+        html = self.render()
+        ids = self.ids(html)
+        self.assertEqual(len(ids), len(set(ids)), f"duplicate ids: {[i for i in ids if ids.count(i) > 1]}")
+        # The duplicate heading and CJK/inline formatting all get distinct anchors.
+        self.assertIn("spec-概述", ids)
+        self.assertIn("spec-概述-2", ids)
+        self.assertIn("spec-带-粗体-和-代码-的标题", ids)
+        self.assertIn("spec-接口", ids)
+
+    def test_fenced_headings_are_ignored(self):
+        self.write("spec.md", "## 真实标题\n\n```\n# 代码块假标题\n## 也是假标题\n```\n")
+        html = self.render()
+        self.assertIn("spec-真实标题", self.ids(html))
+        self.assertNotIn("spec-代码块假标题", html)
+
+    def test_long_doc_preview_bounded_with_expand_toggle(self):
+        blocks = ["# 标题"] + [f"第 {i} 段内容。" for i in range(1, 40)]
+        self.write("spec.md", "\n\n".join(blocks) + "\n")
+        html = self.render()
+        self.assertIn('<details class="doc-full">', html)
+        self.assertIn("<summary>展开全文</summary>", html)
+        # Preview is CSS-clipped to ~6 rendered lines regardless of block count.
+        self.assertIn(".preview{overflow:hidden;max-height:10em", html)
+        preview = html.split('<div class="preview">', 1)[1].split('</div>', 1)[0]
+        # The preview must not duplicate the full body's unique heading ids.
+        self.assertNotIn('id="', preview)
+        self.assertIn('<div class="content">', html)
+        self.assertIn('id="spec-标题"', html)
+        # Only the full body (inside details) carries the unique ids once.
+        ids = self.ids(html)
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_short_doc_still_has_toggle(self):
+        self.write("spec.md", "# 标题\n\n正文。\n")
+        html = self.render()
+        # Nonempty docs always offer the native full-body toggle.
+        self.assertIn('<details class="doc-full">', html)
+        self.assertIn("<summary>展开全文</summary>", html)
+        self.assertIn('id="spec-标题"', html)
+        ids = self.ids(html)
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_single_long_paragraph_has_toggle(self):
+        self.write("spec.md", "# 标题\n\n" + "很长的一段。" * 200 + "\n")
+        html = self.render()
+        self.assertIn('<details class="doc-full">', html)
+        self.assertIn("<summary>展开全文</summary>", html)
+        self.assertIn('id="spec-标题"', html)
+
+    def test_single_long_code_block_has_toggle(self):
+        code = "\n".join(f"line {i}" for i in range(1, 60))
+        self.write("spec.md", "# 标题\n\n```\n" + code + "\n```\n")
+        html = self.render()
+        self.assertIn('<details class="doc-full">', html)
+        self.assertIn("<summary>展开全文</summary>", html)
+        self.assertIn('id="spec-标题"', html)
+
+    def test_long_table_has_toggle(self):
+        rows = "\n".join(f"| 行 {i} | 值 {i} |" for i in range(1, 40))
+        self.write("spec.md", "# 标题\n\n| 列 | 值 |\n| --- | --- |\n" + rows + "\n")
+        html = self.render()
+        self.assertIn('<details class="doc-full">', html)
+        self.assertIn("<summary>展开全文</summary>", html)
+        self.assertIn('id="spec-标题"', html)
+
+    def test_empty_no_heading_and_unreadable_docs(self):
+        self.write("spec.md", "# 需求\n\n## 概述\n\n正文。\n")
+        self.write("research/no-heading.md", "没有标题的段落。\n\n第二段。\n")
+        self.write("research/empty.md", "")
+        unreadable = self.write("research/unreadable.md", "# 无法读取\n\n占位。\n", mode=0)
+        try:
+            html = self.render()
+        finally:
+            os.chmod(unreadable, 0o644)
+        self.assertIn("（空文档）", html)
+        self.assertIn("（无标题）", html)
+        self.assertIn("（无法读取）", html)
+
+    def test_raw_file_links_are_url_encoded(self):
+        self.write("research/naïve file.md", "# 带空格和重音\n\n正文。\n")
+        html = self.render()
+        self.assertIn("research/na%C3%AFve%20file.md", html)
+        self.assertIn("naïve file.md", html)
+
+    def test_chapter_links_resolve_to_ids(self):
+        self.write("spec.md", "# 一\n\n## 二\n\n## 三\n")
+        self.write("discussion.md", "# 讨论\n\n## 结论\n")
+        html = self.render()
+        ids = set(self.ids(html))
+        hrefs = re.findall(r'href="#([^"]+)"', html)
+        self.assertTrue(hrefs)
+        for href in hrefs:
+            target = urllib.parse.unquote(href)
+            self.assertIn(target, ids, f"chapter link #{href} has no target id")
+
+    def test_no_script_injection_from_content(self):
+        self.write("spec.md", "# 标题\n\n<script>window.__xss=1</script> 与 <b>不是标题</b>\n")
+        html = self.render()
+        self.assertNotIn("<script>window.__xss=1</script>", html)
+        self.assertIn("&lt;script&gt;window.__xss=1&lt;/script&gt;", html)
+        self.assertIn("&lt;b&gt;不是标题&lt;/b&gt;", html)
+        # Only the renderer's own static hash-scroll script is present.
+        self.assertEqual(html.count("<script>"), 1)
+        self.assertIn("scrollIntoView", html)
+
+    def test_hash_script_handles_doc_click_and_malformed_hash(self):
+        self.write("spec.md", "# 标题\n\n正文。\n")
+        html = self.render()
+        match = re.search(r'<script>(.*?)</script>', html, re.S)
+        self.assertIsNotNone(match)
+        script = match.group(1)
+        # F1: document-level clicks are handled explicitly (not only hashchange),
+        # and a document-section target opens its descendant full details.
+        self.assertIn('document.addEventListener("click",c)', script)
+        self.assertIn('classList.contains("doc")', script)
+        self.assertIn('querySelector("details.doc-full")', script)
+        # F2: decodeURIComponent is guarded, and handlers register before the
+        # initial reveal so a malformed hash cannot skip them.
+        self.assertIn('try{i=decodeURIComponent', script)
+        self.assertLess(script.index('addEventListener("hashchange"'),
+                        script.index('f();'))
+
+    def test_index_css_contains_table_scroll_container(self):
+        self.write("spec.md", "# 需求\n\n| 列 | 值 |\n| --- | --- |\n| 很长的内容 | 1 |\n")
+        html = self.render()
+        self.assertIn(".table-wrap{overflow-x:auto;max-width:100%}", html)
+        self.assertIn('<div class="table-wrap"><table>', html)
+
+
+class ReportSeriesIndexTest(unittest.TestCase):
+    """Whole-spec outline + final-report series grouping in the static index."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.spec_dir = self.root / "specs"
+        self.spec_dir.mkdir()
+        (self.spec_dir / "codebase.json").write_text(json.dumps({
+            "schema_version": 1, "name": "需求", "branch": "main",
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"}),
+            encoding="utf-8")
+
+    def write(self, rel, text):
+        path = self.spec_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def report(self, filename, content, meta):
+        self.write("reports/" + filename, content)
+        if meta is not None:
+            self.write("reports/" + filename + ".report.json",
+                       json.dumps(meta, ensure_ascii=False))
+        return self.spec_dir / "reports" / filename
+
+    def render(self):
+        from specs import render_index_html, _read_codebase
+        return render_index_html(self.spec_dir, "demo", _read_codebase(self.spec_dir))
+
+    @staticmethod
+    def meta(task_id, role, round_no, artifact="attempt", final=False, **extra):
+        data = {"schema_version": 1, "task_id": task_id, "role": role, "round": round_no,
+                "artifact": artifact, "verdict": "passed", "final": final}
+        data.update(extra)
+        return data
+
+    def test_overview_rendered_first_as_outline_not_duplicated(self):
+        self.write("overview.md", "# 总览\n\n## 三个任务\n\n- A\n- B\n")
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        html = self.render()
+        self.assertIn('id="overall-outline"', html)
+        self.assertIn("三个任务", html)
+
+    def test_overview_full_content_no_preview_no_details(self):
+        blocks = ["# 目标"] + [f"## 章节 {i}" for i in range(1, 30)]
+        self.write("overview.md", "\n\n".join(blocks) + "\n")
+        self.write("spec.md", "# 需求\n\n" + "很长的一段。" * 60 + "\n")
+        html = self.render()
+        overview = html.split('id="overall-outline"', 1)[1].split('</section>', 1)[0]
+        # Overview shows the full body directly: no preview, no full-body toggle.
+        self.assertNotIn('class="preview"', overview)
+        self.assertNotIn('details class="doc-full"', overview)
+        self.assertIn("章节 29", overview)
+        ids = re.findall(r'id="([^"]*)"', overview)
+        self.assertEqual(len(ids), len(set(ids)), "overview heading ids must be unique")
+        self.assertIn("overall-outline-目标", ids)
+        self.assertIn("overall-outline-章节-29", ids)
+        # A normal document still keeps its bounded preview and full toggle.
+        self.assertIn('class="preview"', html)
+        self.assertIn('<details class="doc-full">', html)
+
+    def test_final_summary_inline_and_history_collapsed(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.report("final-task-a.md", "# 最终汇总\n\n实现完成。",
+                    self.meta("task-a", "coordinator", 3, artifact="final", final=True))
+        self.report("developer-report-r1.md", "# 开发报告 r1\n\n尝试。",
+                    self.meta("task-a", "developer", 1, artifact="attempt"))
+        html = self.render()
+        self.assertIn("最终汇总 · task-a", html)
+        self.assertIn("实现完成", html)  # final content inline
+        self.assertIn('<details class="report-history">', html)
+        self.assertIn("历史（1）", html)
+        self.assertIn("reports/developer-report-r1.md", html)
+        self.assertIn('class="badge final"', html)
+
+    def test_ambiguous_final_is_warning_not_selection(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.report("final-a1.md", "# A1\n", self.meta("task-a", "coordinator", 1, "final", True))
+        self.report("final-a2.md", "# A2\n", self.meta("task-a", "coordinator", 2, "final", True))
+        html = self.render()
+        self.assertIn("存在多个最终汇总", html)
+        self.assertIn("final-a1.md", html)
+        self.assertIn("final-a2.md", html)
+
+    def test_no_final_notice(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.report("developer-report-r1.md", "# 尝试\n", self.meta("task-a", "developer", 1))
+        html = self.render()
+        self.assertIn("尚无最终汇总", html)
+        self.assertIn("报告历史 · task-a", html)
+
+    def test_legacy_reports_grouped_inferred_never_final(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.report("developer-report-task-a-r1.md", "# r1\n", None)
+        self.report("developer-report-task-a-r2.md", "# r2\n", None)
+        self.report("reviewer-report-task-a.md", "# 审查\n", None)
+        html = self.render()
+        # Legacy grouping is by inferred task_id, not role-prefixed family.
+        self.assertIn("报告历史 · task-a", html)
+        self.assertIn('class="badge inferred"', html)
+        self.assertIn("developer · r1 · inferred", html)
+        self.assertIn("reviewer · r1 · inferred", html)
+        self.assertNotIn("最终汇总 · task-a", html)
+
+    def test_unclassified_history(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.report("random-notes.md", "# 杂项\n", None)
+        html = self.render()
+        self.assertIn("未分类历史", html)
+        self.assertIn("reports/random-notes.md", html)
+
+    def test_report_content_and_heading_escaped(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.report("final-task-a.md",
+                    "# 最终\n\n<script>window.__xss=1</script> <b>粗</b>\n",
+                    self.meta("task-a", "coordinator", 1, "final", True))
+        html = self.render()
+        self.assertNotIn("<script>window.__xss=1</script>", html)
+        self.assertIn("&lt;script&gt;window.__xss=1&lt;/script&gt;", html)
+        self.assertIn("&lt;b&gt;粗&lt;/b&gt;", html)
+
+    def test_legacy_merged_into_structured_series(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.report("final-task-a.md", "# 最终\n", self.meta("task-a", "coordinator", 2, "final", True))
+        self.report("developer-report-task-a-r1.md", "# legacy r1\n", None)
+        html = self.render()
+        self.assertIn("最终汇总 · task-a", html)
+        self.assertIn("报告历史 · task-a", html)
+        self.assertIn("developer · r1 · inferred", html)
+
+    def test_ambiguous_final_raw_links(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.report("final-a1.md", "# A1\n", self.meta("task-a", "coordinator", 1, "final", True))
+        self.report("final-a2.md", "# A2\n", self.meta("task-a", "coordinator", 2, "final", True))
+        html = self.render()
+        self.assertIn('href="reports/final-a1.md"', html)
+        self.assertIn('href="reports/final-a2.md"', html)
+
+    def test_metadata_error_raw_link(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.write("reports/broken.md", "# broken\n")
+        self.write("reports/broken.md.report.json", "not json")
+        html = self.render()
+        self.assertIn('href="reports/broken.md"', html)
+
+    def test_hash_script_opens_report_history(self):
+        self.write("spec.md", "# 需求\n\n正文。\n")
+        self.report("developer-report-task-a-r1.md", "# r1\n", None)
+        html = self.render()
+        match = re.search(r'<script>(.*?)</script>', html, re.S)
+        script = match.group(1)
+        self.assertIn('querySelector("details.report-history")', script)
 
 
 if __name__ == "__main__":

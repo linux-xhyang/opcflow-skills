@@ -6,7 +6,7 @@
 
 项目需要一套能够从讨论逐步进入开发和验收的规范，将需求相关的讨论记录、
 spec、tickets、调研和报告保存在同一个可浏览的本地目录中。用户通过 Herdr
-mod 管理这些目录，并选择当前需求；agent 根据全局规则确定文档输出位置。
+mod 管理这些目录，并选择当前需求；agent 根据技能的 SDD procedure 确定文档输出位置。
 
 Herdr Simple Flow 是基础能力。SDD 是建立在该能力之上的开发规范，规定阶段
 输入输出、需求成果组织、任务与 spec 的绑定及验收依据。它复用 Herdr 的角色、
@@ -26,12 +26,14 @@ Herdr Simple Flow 是基础能力。SDD 是建立在该能力之上的开发规�
 | --- | --- |
 | Herdr Simple Flow | 角色编排、任务投递、singleton、worker 复用、scope、开发、review、测试及报告验收 |
 | SDD 规范 | 需求成果组织、阶段输入输出、任务绑定、需求与 tickets 的一致性、验收依据 |
-| 全局 agent 规则 | 项目定位、active 解析、输出路由、向 worker 传递绑定、输出后更新索引 |
+| 全局默认规则 | 角色与路由：Coordinator/worker 身份、任务入口、显式绕过；不含 SDD 细节 |
+| 技能 SDD procedure | 项目定位、active 解析、输出路由、向 worker 传递绑定、输出后更新索引 |
 | specs mod | 展示和管理 spec，选择 active，打开目录或索引，触发索引刷新 |
 | 本地后端 | 文件与元数据管理、链接操作、回收站、索引生成，为 mod 和 agent 提供一致入口 |
 
-全局规则保存稳定约定；项目中的 active 保存可变选择。专题技能继续负责文档
-内容与拆分方法。SDD 规则在有效绑定下明确替换其默认输出位置。
+技能的 SDD procedure 保存稳定约定；项目中的 active 保存可变选择。专题技能继续
+负责文档内容与拆分方法。SDD 规则在有效绑定下明确替换其默认输出位置。
+Coordinator 只负责编排，具体文档、开发、review 和测试工作由角色 worker 执行。
 
 ## 3. 第一版范围
 
@@ -98,15 +100,18 @@ mod 使用当前本地 Space 上下文，
 active 有效时必须指向 .herdr/specs 下的正常 spec 目录，不能指向 .trash、
 目录外部或不存在的目标。active 可以缺失；无效 active 不作为输出目标。
 
-CLI cwd 不可用、specs 不存在或没有有效 active 时：
+CLI cwd 不可用、specs 不存在或没有有效 active 时，后端返回显式 null 绑定及
+reason，任务保持普通模式：
 
-- 忽略 SDD 输出路由，按原有任务和专题技能规则执行。
+- 沿用原有任务和专题技能的普通输出路径；Simple Flow 仍保存 ordinary route
+  并核验交付，不向 active spec 重定向。
 - 不要求用户创建 spec，不自动选择或创建默认 spec。
 - 不阻塞临时小修改。
 - 不以其他终端、Space.folder 或进程 cwd 猜测当前 CLI cwd。
+- 明确要求 SDD 输出的任务报告上下文缺失；后端不可用是另一种失败，不是 null。
 
 mod 可展示未选择或无效选择的状态，并允许用户修正；普通 agent 任务不因此
-被强制进入 SDD。忽略路由不代表忽略任务，也不取消其他技能已有的要求。
+被强制进入 SDD。普通模式不取消任务，也不取消其他技能已有的要求。
 
 ## 6. 任务绑定与输出路由
 
@@ -129,7 +134,7 @@ mod 可展示未选择或无效选择的状态，并允许用户修正；普通 
 
 用户显式指定的输出路径优先于默认路由。to-spec、to-tickets 等技能在有效 SDD
 绑定下使用本地 spec 目录作为成果目的地，不自动发布到外部 tracker，也不写入
-其原有 .scratch 输出目录。无有效绑定时遵循原有规则。
+其原有 .scratch 输出目录。无有效绑定时遵循原有规则，并保存 ordinary route。
 
 Coordinator 必须在选定最终文档 Output 或派发前执行 bind，保存完整结果；
 读取规则/技能不代替执行。每个产物调用 route，从该 context 生成路径并保存
@@ -183,6 +188,22 @@ review 和测试依据当前 spec 与 tickets 的验收标准，结果写入 rep
 文档变化后保留旧报告作为历史证据，不能将其视为当前版本已通过验收的证明。
 第一版在阶段入口核对输入一致性，不增加自动推进或自动失效的状态机。
 
+每份角色报告写入时携带结构化 report 元数据（task_id、role、round、artifact、
+verdict、candidate_digest/cohort、supersedes/joined_with、final/inferred），后端
+在写文档前校验并保存 `<文件名>.report.json`。一致性双向强制：`artifact=final`
+当且仅当 `final=true` 且 `role=coordinator`；权威 final 要求 `inferred=false`；
+attempt 要求 `final=false`、非 coordinator 角色且 `joined_with` 为空。结构化报告
+文件名必须 `.md`；改写已带 sidecar 的报告而未提供元数据会在写文档前拒绝。
+
+当同一候选/cohort 的最终 reviewer 与 tester 报告均校验通过后，Coordinator 派发
+document 角色合成 `reports/final-<task-id>.md`（artifact=final、role=coordinator、
+final=true）并更新 `overview.md`；二者都经 verify-output 后才接受任务完成。
+后端在绑定锁内执行 join 门禁：final 必须有非空 candidate_digest/cohort，其
+joined_with 必须引用存在且合法的结构化 attempt 报告，共享 task_id/round/
+candidate_digest/cohort，verdict=passed（developer/scope-review 可为 complete），
+且至少各一个 reviewer 与 tester；supersedes 引用必须存在。更高轮次失败永不成为
+权威最终；权威最终只能显式声明，不能由轮次或时间推断。
+
 ## 8. index.html
 
 索引由公共本地后端生成，为可直接打开的静态 HTML，包含：
@@ -192,9 +213,16 @@ review 和测试依据当前 spec 与 tickets 的验收标准，结果写入 rep
 - Markdown 文档的可阅读内容。
 - 原文件链接。
 
-创建 spec 时初始化索引。全局规则要求输出技能在文档写入后调用后端刷新。
+创建 spec 时初始化索引。技能 SDD procedure 要求输出技能在文档写入后调用后端刷新。
 mod 提供手动刷新，覆盖手工编辑、增加或移除文件的情况。索引生成失败时保留
 已写文档并报告失败，不将失败索引更新解释为文档未生成。
+
+索引按以下顺序组织：`overview.md` 作为 `overall-outline` 总览；常规文档、tickets
+与 research；每个业务任务的唯一权威最终汇总（内联）；折叠的 `report-history`
+原始尝试；未分类历史。报告按结构化 task_id 分组，多个 final、无效或缺失引用、
+冲突元数据均作为可见警告展示而不静默选择；只有尝试而无 final 的任务显示
+“尚无最终汇总”。旧式扁平文件名仅按前缀尽力分组为历史，标记 inferred，永不
+作为 final。
 
 ## 9. mod 与后端行为
 

@@ -103,6 +103,14 @@ class SddRoutingTest(unittest.TestCase):
         self.assertEqual(route["mode"], "bound")
         self.assertEqual(route["path"], str(Path(context["binding"]["spec_dir"]) / "spec.md"))
 
+    def test_bound_route_overview_kind(self):
+        self.create()
+        context = self.bind()
+        route = self.route(context=context, kind="overview", filename=None)
+        self.assertEqual(route["mode"], "bound")
+        self.assertEqual(route["path"], str(Path(context["binding"]["spec_dir"]) / "overview.md"))
+        self.assertIsNone(route["filename"])
+
     def test_t8p_replay_wrong_tmp_invalid_then_correct_path_valid(self):
         self.create()
         context = self.bind()

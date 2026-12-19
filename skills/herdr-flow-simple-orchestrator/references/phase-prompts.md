@@ -18,6 +18,9 @@ spec/ticket input digests for development/review/test. Report material input
 changes before continuing; refresh the bound index after artifact writes.
 Skills: readable SKILL.md paths applicable to this task; read before acting.
 Output: exact path from the successful saved SDD route, not a self-chosen fallback.
+Report metadata: for a report task, the `report` object on `op=write` carries
+task_id/role/round/artifact/verdict (+ candidate_digest/cohort when known); the
+document role's final summary uses artifact=final, role=coordinator, final=true.
 Acceptance: observable pass conditions plus Coordinator verify-output valid=true.
 Commands/permissions: allowed tests and writes; explicit restrictions if relevant.
 Write the report, then execute:
@@ -36,7 +39,11 @@ ROLE guidance:
 - researcher: investigate primary sources and repository evidence; preserve open
   questions; write only the designated report, not implementation.
 - document: turn confirmed requirements/evidence into the owned document; record
-  unresolved decisions and acceptance criteria.
+  unresolved decisions and acceptance criteria. When dispatched for a task final,
+  synthesize `reports/final-<task-id>.md` (task goal, accepted candidate/cohort,
+  final implementation, reviewer+tester verdicts, residual risks/blockers,
+  evidence digests and history table) and update `overview.md`; earlier reports
+  remain history and a failed later round is never final.
 - scope: produce the planned diagram and manifest from
   [scope-diagrams.md](scope-diagrams.md). Verdict ready/blocked.
 - developer: implement only the accepted scope, run relevant self-checks and show

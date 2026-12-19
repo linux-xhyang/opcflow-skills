@@ -47,8 +47,9 @@ def targets(home: Path | None = None) -> dict:
 def render_markdown(original: str, rule: Path, cli: str) -> str:
     # Include the real skill path for CLIs without shared skill discovery.
     block = (f"{START}\n## Default Herdr Simple Flow\n\n"
-             "用户发起任务时，先读取并遵循以下默认规则，判断是否使用 "
-             "herdr-flow-simple-orchestrator；角色 worker 按已分配合同执行。\n\n"
+             "用户发起任务时，先读取并遵循以下默认规则：交互会话中的 agent 默认是 "
+             "Coordinator，只做编排，并把实际操作按合同派发给角色 worker；"
+             "角色 worker 只执行已分配任务，不嵌套编排。\n\n"
              f"[Agent CLI 全局默认工作流规则](<{rule}>)\n\n"
              f"完整技能：[{SKILL.name}](<{SKILL}>)。按默认规则确定入口后再读取。\n{END}")
     if START in original or END in original:

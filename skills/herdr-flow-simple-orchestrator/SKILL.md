@@ -8,7 +8,20 @@ description: Lightweight Herdr orchestration for research, requirements, develop
 The current Herdr terminal is the Coordinator. Use native `hc` and the installed
 CLI's Herdr status hook/integration. `opc-agent-model` only reads configuration
 and launches the selected CLI. Run only the stages needed for the request.
-A worker receiving a role task executes that task; it does not start another flow.
+
+The Coordinator only orchestrates: it understands the request, scopes it, selects
+stages, resolves role configuration, dispatches contracts, and collects, verifies
+and reports results. It answers ordinary dialogue, questions, translation and
+status directly, and may run the read-only checks and clarifications that
+orchestration needs. Every other actual operation — research, documents, code,
+debugging, review, tests, commits — is dispatched to the role worker for that
+work. A worker executes its assigned contract with the skills and rules named in
+it, read before work; it does not start another flow, re-dispatch work or expand
+its scope.
+
+A directly invoked third-party skill follows the same distribution: the
+Coordinator selects the appropriate role and puts the skill path in the
+contract. It does not perform the skill's steps itself.
 The implementation is repository `scripts/agent_launcher.py`; no model/runtime
 service is involved. For installation or deployment mismatch, read
 [deployment.md](references/deployment.md).
@@ -33,8 +46,10 @@ Coordinator remains the current agent, regardless of its CLI.
 
 ### SDD entry gate — complete before artifacts or worker dispatch
 
-Read [SDD procedure](references/sdd.md). Every new business task, including a
-documentation-only task, executes these steps; reading rules is not binding.
+Read [SDD procedure](references/sdd.md). It is mandatory for every business
+document, development, review and test task, including a documentation-only
+task, and it is the authoritative and self-contained definition of SDD rules.
+Every new business task executes these steps; reading rules is not binding.
 
 1. Execute `opc-specs --request JSON` with `op=bind` and the verified initiating
    terminal. Save the complete successful JSON as `RUN/sdd-context.json`, including
@@ -47,14 +62,18 @@ documentation-only task, executes these steps; reading rules is not binding.
 3. Put the context record, route record and resolved absolute Output in every
    worker contract. Missing SDD fields are incomplete contracts, not null mode.
    Workers inherit these records; they do not resolve active themselves.
+   For a business document, development, review or test task, also list the
+   absolute path of `references/sdd.md` under Skills; the worker reads it before
+   work, since the global default rule carries no SDD rules.
 
 **Entry complete when:** bind JSON has been read and persisted, every selected
 Output comes from a successful route, and the worker contract contains both
 record paths. Do not dispatch an incomplete contract. Run directories hold
 control records/logs; a bound final document belongs under the bound spec.
-Backend unavailability follows the global ordinary-task fallback with an explicit
-unavailable record; never claim bind/route succeeded. Explicit SDD output is blocked
-until its backend works. SDD supplies conventions above this native flow.
+Backend unavailability is a failure, not a null bind: record it, let ordinary
+tasks continue, never claim bind/route succeeded, and block explicit SDD output
+until the backend works. The procedure defines the three outcomes (bound,
+explicit null, unavailable). SDD supplies conventions above this native flow.
 
 For code changes, read [scope-diagrams.md](references/scope-diagrams.md), write
 and show `scope-plan.md` before implementation. Freeze its digest. Every changed
@@ -138,7 +157,9 @@ configuration changes, they are unusable, or the user requests cleanup.
 
 Use [phase-prompts.md](references/phase-prompts.md) to build a short task with
 role, parent, source workspace, scope, inputs, output report, allowed commands,
-acceptance criteria and selected skill paths. Append the native completion
+acceptance criteria and selected skill paths. For a business document,
+development, review or test task, the selected paths include the absolute
+`references/sdd.md` of this skill. Append the native completion
 instruction from that reference. Track delivery and result in a simple Markdown
 run log; unknown delivery stays unresolved until observed evidence settles it.
 Before every dispatch, check that the saved context has an explicit binding key
@@ -154,6 +175,12 @@ labelled a user override. Refresh the original bound index and report any failur
 No model switching commands, fallback queue or automatic quota retry exists.
 Edit global/project configuration for the next task; leave working tasks intact.
 
+After the final reviewer and tester reports for a task verify `valid=true` against
+the same candidate digest/cohort and pass, dispatch the document role to synthesize
+`reports/final-<task-id>.md` (report metadata `artifact=final`, `role=coordinator`,
+`final=true`) and update `overview.md`; verify both with `verify-output` before
+accepting task completion. A failed later round is never the authoritative final.
+
 Workflow: research/document as needed → scope-plan → develop → independent
 review/test → bounded repair → renewed review/test → authorized local commit.
 Review and Test may run together against a frozen candidate. Record its diff
@@ -167,4 +194,5 @@ and exited notifications promptly; report cause and recovery path. An exited
 worker with incomplete delivery does not authorize repeating its old task.
 At most two repair rounds by default; further rounds require user authorization.
 After passing, summarize changes, test evidence and limitations; commit, deploy
-and device/external actions only within user authorization.
+and device/external actions are likewise dispatched to a role, and only within
+user authorization.
