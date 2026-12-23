@@ -1,0 +1,4 @@
+interface:
+  display_name: "Check Agent Plan Usage"
+  short_description: "Query personal Agent Plan quota and usage"
+  default_prompt: "Use $check-agent-plan-usage to show my remaining Agent Plan quota."
