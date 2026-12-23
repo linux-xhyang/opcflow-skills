@@ -386,19 +386,44 @@ class AgentRoleEditorTest(unittest.TestCase):
                     self.assertFalse((xdg / "opcflow" / "agents_role.toml").exists())
 
     def test_trae_catalog_uses_only_config_name_and_honors_command_override(self):
-        config = launcher.load_config(self.workspace, self.global_config)
-        config["global"]["agents"]["claude"]["command"] = ["/opt/bin/traecli", "--no-daemon"]
         payload = [{"name": "Selectable", "config_name": "selector"},
                    {"name": "Display only", "config_name": None}]
-        result = mock.Mock(returncode=0, stdout=json.dumps(payload), stderr="")
+        commands = (["/opt/bin/traecli", "--no-daemon"], ["traex", "--no-daemon"])
+        for command in commands:
+            with self.subTest(command=command):
+                config = launcher.load_config(self.workspace, self.global_config)
+                config["global"]["agents"]["claude"]["command"] = list(command)
+                result = mock.Mock(returncode=0, stdout=json.dumps(payload), stderr="")
+                with mock.patch.object(launcher.subprocess, "run", return_value=result) as run:
+                    catalog = launcher.discover_models(config, "claude")
+                run.assert_called_once_with(command[:1] + ["models", "--json"],
+                                            capture_output=True, text=True, timeout=5, check=False)
+                self.assertEqual(config["global"]["agents"]["claude"]["command"], command)
+                self.assertEqual(catalog["status"], "partial")
+                self.assertEqual(catalog["models"][0]["value"], "selector")
+                self.assertTrue(catalog["models"][0]["selectable"])
+                self.assertFalse(catalog["models"][1]["selectable"])
+                self.assertIsNone(catalog["models"][1]["value"])
+
+    def test_trae_catalog_removes_only_the_exact_no_daemon_token(self):
+        config = launcher.load_config(self.workspace, self.global_config)
+        command = ["/opt/--no-daemon/traex", "--no-daemon", "--no-daemon"]
+        config["global"]["agents"]["claude"]["command"] = command
+        result = mock.Mock(returncode=0, stdout=json.dumps([{"name": "M", "config_name": "m"}]), stderr="")
         with mock.patch.object(launcher.subprocess, "run", return_value=result) as run:
             catalog = launcher.discover_models(config, "claude")
-        run.assert_called_once_with(["/opt/bin/traecli", "--no-daemon", "models", "--json"],
+        run.assert_called_once_with(["/opt/--no-daemon/traex", "models", "--json"],
                                     capture_output=True, text=True, timeout=5, check=False)
-        self.assertEqual(catalog["status"], "partial")
-        self.assertEqual(catalog["models"][0]["value"], "selector")
-        self.assertFalse(catalog["models"][1]["selectable"])
-        self.assertIsNone(catalog["models"][1]["value"])
+        self.assertEqual((catalog["status"], [item["value"] for item in catalog["models"]]),
+                         ("available", ["m"]))
+        self.assertEqual(config["global"]["agents"]["claude"]["command"], command)
+        for lookalike in ("--no-daemon=1", "--daemon", "models"):
+            with self.subTest(lookalike=lookalike):
+                config["global"]["agents"]["claude"]["command"] = ["traex", lookalike]
+                with mock.patch.object(launcher.subprocess, "run",
+                                       side_effect=AssertionError("must not execute")):
+                    catalog = launcher.discover_models(config, "claude")
+                self.assertEqual(catalog["status"], "unavailable")
 
     def test_context_changing_or_positional_prefixes_never_read_or_execute_catalog(self):
         commands = (["traex", "exec"], ["traex", "run", "prompt"],

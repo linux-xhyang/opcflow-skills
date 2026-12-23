@@ -597,8 +597,12 @@ def discover_models(config, agent):
         return _catalog_response(agent, 'unavailable', 'Unsupported command context',
                                  message='Configured command/profile cannot be cataloged safely; use Custom')
     if executable in ('traecli', 'traex'):
+        # --no-daemon is only valid for interactive sessions; keep it out of the
+        # catalog query without mutating the configured launch command.
+        catalog_command = command[:1] + [argument for argument in command[1:]
+                                         if argument != '--no-daemon']
         try:
-            result = subprocess.run(command + ['models', '--json'], capture_output=True, text=True,
+            result = subprocess.run(catalog_command + ['models', '--json'], capture_output=True, text=True,
                                     timeout=5, check=False)
             if result.returncode:
                 return _catalog_response(agent, 'unavailable', 'TRAE native model list',

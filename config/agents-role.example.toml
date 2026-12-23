@@ -22,6 +22,7 @@ model_args = ["--model"]
 bypass_args = ["--permission-mode", "bypass_permissions"]
 
 [roles.coordinator]
+model = "ferry-deepseek-v4-1-flash-1214-max"
 agent = "codex"
 
 [roles.researcher]
@@ -32,14 +33,18 @@ skills = ["research"]
 agent = "codex"
 
 [roles.developer]
+model = "claude-glm-5-4-ap-max[1m]"
 agent = "claude"
 
 [roles.reviewer]
+model = "claude-gpt-6-2-sol"
 agent = "claude"
 skills = ["code-review"]
 
 [roles.document]
+model = "gpt-6.2-sol"
 agent = "traex"
 
 [roles.tester]
+model = "deepseek-v4.1-flash-1214"
 agent = "traex"
