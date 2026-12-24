@@ -32,6 +32,13 @@ created_ms、labels）核验，不仅凭 parent 是否存在判断。当前 Herd
 parent，与 Coordinator 使用哪种 CLI 无关；worker 的 agent/model 由现有
 全局/项目角色配置决定。
 
+Herdr Core 角色模板共七个，名称与角色一致：coordinator、researcher、scope、
+document、developer、reviewer、tester，均执行 `opc-agent-model launch --role NAME`。
+新 Coordinator 通过无 parent 的 coordinator 模板启动，这是独立入口而不是
+worker；嵌套的 coordinator 模板启动会被拒绝。worker 由 Coordinator 用
+`hc run ROLE TASK` 派发，显式指定 parent、名称和角色标签，模板名、命令角色与
+`labels.role` 必须一致。
+
 Core、技能或所需角色不可用时，报告具体阻塞和恢复方式，保留已有实例和证据；
 Coordinator 不接管 worker 的实际操作，用户可明确选择直接处理。简单流程无法
 满足的正式认证或持久化工作流需求，报告能力边界并按用户明确指定的流程处理。

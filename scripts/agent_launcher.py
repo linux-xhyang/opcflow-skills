@@ -24,6 +24,16 @@ except ImportError:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROLES = ('coordinator', 'researcher', 'scope', 'document', 'developer', 'reviewer', 'tester')
+COORDINATOR, WORKER_ROLES = ROLES[0], ROLES[1:]
+FLOW = 'herdr-simple'
+# Core records the launched template as a bare name. Only these names are
+# recognized as repository-managed; any other name is a user template whose
+# role is never guessed. Legacy names only inspect pre-migration installs.
+LEGACY_TEMPLATE_ROLES = {'dev': 'developer', 'review': 'reviewer', 'test': 'tester'}
+MANAGED_TEMPLATE_ROLES = {role: role for role in ROLES}
+MANAGED_TEMPLATE_ROLES.update(LEGACY_TEMPLATE_ROLES)
+# The six repository worker templates are dispatched only by a Coordinator.
+WORKER_TEMPLATES = frozenset(WORKER_ROLES)
 EXAMPLE = Path(__file__).resolve().parents[1] / 'config/agents-role.example.toml'
 IDENTIFIER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z')
 
@@ -172,13 +182,46 @@ def core_terminal(address=None):
     return terminal
 
 
+def template_role(terminal):
+    """Canonical role of a recognized managed Core template; None when absent or custom."""
+    template = terminal.get('template') if isinstance(terminal, dict) else None
+    return MANAGED_TEMPLATE_ROLES.get(template) if isinstance(template, str) else None
+
+
+def _require_template_agreement(role, terminal):
+    launched = template_role(terminal)
+    if launched is not None and launched != role:
+        raise PolicyError(f'command role {role!r} differs from Core template {terminal.get("template")!r} (role {launched!r})')
+
+
 def effective_role(role, workspace=None, global_config=None, terminal=None):
+    """Resolve the command role; Core context may confirm it but never selects another role."""
     if terminal is not None:
         labels = terminal.get('labels') or {}
-        if labels.get('flow') == 'herdr-simple':
+        template = terminal.get('template')
+        if isinstance(template, str) and template in WORKER_TEMPLATES:
+            # A repository worker template is always started by a Coordinator.
+            # Without a Core-reported parent and worker labels it has no managed
+            # identity, so it is rejected instead of becoming an orphan worker.
+            if not terminal.get('parent'):
+                raise PolicyError(f'worker template {template!r} requires a Coordinator parent terminal')
+            if labels.get('flow') != FLOW:
+                raise PolicyError(f'worker template {template!r} requires Simple Flow worker labels')
+        if labels.get('flow') == FLOW:
+            # A Simple Flow worker's labels define its identity. The command
+            # role and a known managed template must both agree with them.
             if not labels.get('role') or not labels.get('workspace'):
                 raise PolicyError('simple worker requires role and source workspace labels')
+            if role == COORDINATOR or labels['role'] not in WORKER_ROLES:
+                raise PolicyError(f'role {COORDINATOR!r} is not a Simple Flow worker; a Coordinator never becomes a worker')
+            if role != labels['role']:
+                raise PolicyError(f'command role {role!r} differs from Simple Flow label role {labels["role"]!r}')
+            _require_template_agreement(role, terminal)
             role, workspace = labels['role'], labels['workspace']
+        else:
+            if template_role(terminal) == COORDINATOR and terminal.get('parent'):
+                raise PolicyError('nested Coordinator template launch is rejected; start the Coordinator template with no parent')
+            _require_template_agreement(role, terminal)
     return resolve_role(load_config(workspace, global_config), role)
 
 

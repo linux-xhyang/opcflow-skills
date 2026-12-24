@@ -14,4 +14,8 @@
 路径。完成/阻塞使用明确 parent 的原生 hc send，长内容写报告。
 
 生命周期、复用和工作流唯一来源：[SKILL.md](../../skills/herdr-flow-simple-orchestrator/SKILL.md)。
+
+worker 由 Coordinator 用 `hc run ROLE TASK` 派发，`ROLE` 是与角色同名的 Herdr Core
+模板（researcher、scope、document、developer、reviewer、tester），并带有显式 parent
+与角色 labels。coordinator 模板是无 parent 的 Coordinator 入口，不作为 worker 派发。
 不再编译 task contract、存储模型快照或调用 managed notify/collect。

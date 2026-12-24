@@ -9,6 +9,9 @@
 处理；用户明确要求直接处理的任务同样直接处理。
 
 默认新 Coordinator 启动选择 Codex，已有 Coordinator 就是当前 Herdr terminal。
+新 Coordinator 通过无 parent 的 `coordinator` Herdr Core 模板启动，这是独立入口，
+不是 worker；worker 由 Coordinator 用 `hc run ROLE TASK` 派发，模板名与角色名一致
+（researcher、scope、document、developer、reviewer、tester）。
 角色 agent/model 由全局和项目配置决定，与 Coordinator CLI 无关；原生 hook/hc
 处理生命周期与通知。配置和编排见 [配置文档](SIMPLE_FLOW_CONFIGURATION.md) 与
 [技能](../../skills/herdr-flow-simple-orchestrator/SKILL.md)。

@@ -1,4 +1,5 @@
 import importlib.util
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -110,6 +111,26 @@ class WorkerSingletonTest(unittest.TestCase):
     def test_ambiguous_legacy_worker_requires_inspection(self):
         del self.worker['labels']['workspace']
         self.assertEqual(self.decide()['decision'],'blocked')
+
+    def test_coordinator_is_not_a_worker_and_has_no_singleton_slot(self):
+        # The Coordinator is an entry, not a role worker: it has no slot and is never adopted.
+        self.assertEqual(singleton.ROLES, ('researcher', 'document', 'scope', 'developer', 'reviewer', 'tester'))
+        with self.assertRaisesRegex(ValueError, 'invalid logical role'):
+            singleton.decide([], 't1', self.workspace, 'coordinator')
+        with mock.patch('sys.stderr', io.StringIO()):
+            for args in (['check', '--coordinator', 't1', '--workspace', self.workspace, '--role', 'coordinator'],
+                         ['check', '--coordinator', 't1', '--workspace', self.workspace, '--role', 'dev']):
+                with self.subTest(args=args), self.assertRaises(SystemExit) as raised:
+                    singleton.main(args)
+                self.assertEqual(raised.exception.code, 2)
+        self.worker['labels']['role'] = 'coordinator'
+        self.assertEqual(self.decide()['decision'], 'blocked')
+
+    def test_worker_labels_use_the_seven_role_names(self):
+        for role in singleton.ROLES:
+            self.assertEqual(singleton._role({'role': role}), role)
+        for unknown in ('dev', 'review', 'test', 'coordinator'):
+            self.assertNotIn(singleton._role({'role': unknown}), singleton.ROLES)
 
     def test_check_canonicalizes_parent_and_only_reads_core(self):
         calls=[]

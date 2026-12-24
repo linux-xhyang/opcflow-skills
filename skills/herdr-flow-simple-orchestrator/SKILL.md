@@ -26,6 +26,27 @@ The implementation is repository `scripts/agent_launcher.py`; no model/runtime
 service is involved. For installation or deployment mismatch, read
 [deployment.md](references/deployment.md).
 
+### Coordinator entry and role templates
+
+Herdr Core templates live in repository `config/herdr-core/templates/`. There are
+exactly seven, each named after the role it starts: `coordinator`, `researcher`,
+`scope`, `document`, `developer`, `reviewer`, `tester`. Every template runs
+`opc-agent-model launch --role NAME`, so the template name, the command role and
+the worker's `labels.role` are always the same role name.
+
+- **Coordinator entry:** starting a new Coordinator means running the
+  `coordinator` template with no parent (`hc run --no-parent coordinator "TASK"`).
+  This is a distinct entry, not a Simple Flow worker: it has no worker labels, no
+  singleton slot and no parent to report to. The launcher rejects a nested
+  Coordinator template, and rejects any worker launched through it.
+- **Workers:** the other six templates start role workers and are dispatched only
+  by a Coordinator as described in section 3. A terminal started from one of them
+  must have a Coordinator parent and Simple Flow worker labels; the launcher
+  rejects it otherwise, so no orphan worker can be started from a worker template.
+  The launcher also rejects a command role that differs from `labels.role` or from
+  a known managed template; it does not select another role or another terminal on
+  behalf of the caller.
+
 ## 1. Establish context and scope
 
 Read project instructions and the user's authorization. Resolve the current
@@ -97,12 +118,15 @@ Reuse installed OPC/thirdparty skills for the role's direction.
 
 | Logical role | Template | Work |
 |---|---|---|
-| researcher | review | Read-only investigation and evidence |
-| document | dev | Requirements and documentation |
-| scope | review | Planned module scope and architecture |
-| developer | dev | Implementation and bounded repair |
-| reviewer | review | Independent review and actual scope diagram |
-| tester | test | Independent tests and failure classification |
+| researcher | researcher | Read-only investigation and evidence |
+| document | document | Requirements and documentation |
+| scope | scope | Planned module scope and architecture |
+| developer | developer | Implementation and bounded repair |
+| reviewer | reviewer | Independent review and actual scope diagram |
+| tester | tester | Independent tests and failure classification |
+
+The template name equals the logical role. `coordinator` is the Coordinator entry
+described above and is never dispatched as a worker.
 
 ## 3. Reuse or start exactly one worker
 
@@ -125,13 +149,23 @@ workspace. Identity is parent + workspace + logical role; a different business
 run or model does not create a second slot. Different parents have separate
 workers; serialize writes or allocate disjoint owned paths within one workspace.
 
-- `create`: use the helper's stable name, the selected template, and a complete
-  first task in `hc run --bg`. Labels: `flow=herdr-simple`, `role`, `workspace`,
-  `agent`, `model` (`native-default` when omitted), `launch_digest`.
-  Set `--parent PARENT`, `--name NAME`, `--cwd SOURCE` explicitly. Labels must
-  match the resolved configuration; the launcher reads logical role/workspace
-  labels even when the template's default role differs. Inspect the receipt's
-  `first_message.sent`; unknown delivery requires get/read, never blind resend.
+- `create`: use the helper's stable name, the name-matched role template and a
+  complete first task:
+
+  ```bash
+  hc run --bg --parent PARENT --name NAME --cwd SOURCE \
+    --label flow=herdr-simple --label role=ROLE --label workspace=SOURCE \
+    --label agent=AGENT --label model=MODEL --label launch_digest=DIGEST \
+    ROLE "TASK"
+  ```
+
+  `ROLE` is both the template name and `labels.role`; `MODEL` is
+  `native-default` when omitted. Set `--parent`, `--name` and `--cwd` explicitly.
+  Labels must match the resolved configuration. The launcher requires the command
+  role, `labels.role` and a known managed template to agree, and rejects a
+  launch otherwise; it never falls back to another role or terminal. Inspect the
+  receipt's `first_message.sent`; unknown delivery requires get/read, never blind
+  resend.
 - `wait`: use `hc wait WORKER --timeout 30`, read progress, continue independent
   work and keep the user informed. Do not start another instance or send a task
   into the working CLI. Quota errors require the user to edit configuration.

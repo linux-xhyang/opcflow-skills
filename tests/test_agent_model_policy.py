@@ -40,13 +40,99 @@ class AgentLauncherTest(unittest.TestCase):
         self.assertEqual(result['argv'], ['codex', '--model', 'codex-role', '--bypass'])
         execute.assert_not_called()
 
-    def test_label_role_and_workspace_override_template_and_report_directory(self):
+    def test_label_role_and_workspace_must_agree_with_command_role(self):
         source = self.root / 'source'; source.mkdir()
         (source / '.herdr').mkdir()
         (source / '.herdr/agents_role.toml').write_text('schema_version=3\n[roles.researcher]\nmodel="source-only"')
-        terminal = {'labels': {'flow':'herdr-simple','role':'researcher','workspace':str(source)}}
-        result = launcher.effective_role('reviewer', self.root, self.config, terminal)
+        labels = {'flow':'herdr-simple','role':'researcher','workspace':str(source)}
+        # Agreement keeps the labelled workspace and its project configuration.
+        result = launcher.effective_role('researcher', self.root, self.config, {'labels': labels})
         self.assertEqual((result['role'], result['workspace'], result['model']), ('researcher', str(source.resolve()), 'source-only'))
+        # A label never silently selects a role different from the command that was run.
+        for command_role in ('reviewer', 'developer', 'coordinator'):
+            with self.subTest(command_role=command_role), self.assertRaisesRegex(launcher.PolicyError, 'differs from Simple Flow label role|not a Simple Flow worker'):
+                launcher.effective_role(command_role, self.root, self.config, {'labels': labels})
+
+    def test_worker_labels_must_name_a_worker_role(self):
+        for labels in ({'flow':'herdr-simple','workspace':str(self.root)},
+                       {'flow':'herdr-simple','role':'coordinator','workspace':str(self.root)}):
+            with self.subTest(labels=labels), self.assertRaises(launcher.PolicyError):
+                launcher.effective_role('developer', self.root, self.config, {'labels': labels})
+
+    def test_known_core_template_must_agree_with_command_role(self):
+        for template, role in (('developer','developer'), ('dev','developer'), ('review','reviewer'), ('reviewer','reviewer'), ('test','tester')):
+            with self.subTest(template=template):
+                # A canonical worker template is started by a Coordinator; a legacy
+                # name only inspects a pre-migration terminal.
+                terminal = {'template': template}
+                if template in launcher.WORKER_TEMPLATES:
+                    terminal.update(parent='t9', labels={'flow':'herdr-simple','role':role,'workspace':str(self.root)})
+                self.assertEqual(launcher.effective_role(role, self.root, self.config, terminal)['role'], role)
+                with self.assertRaisesRegex(launcher.PolicyError, 'differs from'):
+                    launcher.effective_role('tester' if role != 'tester' else 'document', self.root, self.config, terminal)
+        # A worker launched through the Coordinator template is rejected, with or without worker labels.
+        for terminal in ({'template':'coordinator'}, {'template':'coordinator','parent':None},
+                         {'template':'coordinator','labels':{'flow':'herdr-simple','role':'developer','workspace':str(self.root)}}):
+            with self.subTest(terminal=terminal), self.assertRaises(launcher.PolicyError):
+                launcher.effective_role('developer', self.root, self.config, terminal)
+
+    def test_worker_template_requires_a_coordinator_parent_and_worker_labels(self):
+        resolved = launcher.effective_role('developer', self.root, self.config)
+        labels = {'flow':'herdr-simple', 'role':'developer', 'workspace':str(self.root),
+                  'launch_digest':resolved['launch_digest'], 'agent':'codex', 'model':resolved['model']}
+        started = {'template':'developer', 'parent':'t9', 'labels':labels}
+        self.assertEqual(launcher.effective_role('developer', self.root, self.config, started)['role'], 'developer')
+        for terminal in ({'template':'developer', 'labels':labels},            # no parent
+                         {'template':'developer', 'parent':'t9'},             # no labels
+                         {'template':'developer'},                            # neither
+                         {'template':'developer', 'parent':'t9', 'labels':{'flow':'other', 'role':'developer', 'workspace':str(self.root)}}):
+            with self.subTest(terminal=terminal), self.assertRaisesRegex(launcher.PolicyError, 'requires a Coordinator parent|requires Simple Flow worker labels'):
+                launcher.effective_role('developer', self.root, self.config, terminal)
+        # An orphaned worker-template launch never reaches the CLI.
+        with mock.patch.dict('os.environ', {'HC_TERMINAL_ID':'t8'}), \
+             mock.patch.object(launcher, 'core_terminal', return_value={'template':'developer', 'parent':None, 'labels':labels}), \
+             mock.patch('shutil.which', return_value='/bin/codex'), mock.patch('os.execvp') as execute:
+            self.assertEqual(self.call('launch', '--role', 'developer')[0], 2)
+        execute.assert_not_called()
+        # Direct launches without a template, with a custom template, or with a
+        # legacy template name keep their previous behavior.
+        for terminal in (None, {'parent':None}, {'template':'my-custom-template', 'parent':None}, {'template':'dev', 'parent':None}):
+            with self.subTest(terminal=terminal):
+                self.assertEqual(launcher.effective_role('developer', self.root, self.config, terminal)['role'], 'developer')
+
+    def test_unknown_or_missing_core_template_is_not_guessed(self):
+        for terminal in (None, {}, {'template':None}, {'template':'my-custom-template'}, {'template':['developer']}):
+            with self.subTest(terminal=terminal):
+                self.assertEqual(launcher.effective_role('developer', self.root, self.config, terminal)['role'], 'developer')
+
+    def test_no_parent_coordinator_template_uses_coordinator_configuration(self):
+        resolved = launcher.resolve_role(launcher.load_config(self.root, self.config), 'coordinator')
+        for terminal in ({'template':'coordinator', 'parent':None}, {'template':'coordinator'}, {'template':None, 'parent':None}):
+            with self.subTest(terminal=terminal):
+                result = launcher.effective_role('coordinator', self.root, self.config, terminal)
+                self.assertEqual((result['role'], result['launch_digest']), ('coordinator', resolved['launch_digest']))
+        with mock.patch.dict('os.environ', {'HC_TERMINAL_ID':'t1'}), \
+             mock.patch.object(launcher, 'core_terminal', return_value={'template':'coordinator', 'parent':None}), \
+             mock.patch('shutil.which', return_value='/bin/codex'), mock.patch('os.execvp', side_effect=SystemExit(99)) as execute:
+            with self.assertRaises(SystemExit):
+                self.call('launch', '--role', 'coordinator')
+            self.assertEqual(execute.call_args.args[1], resolved['argv'])
+            self.assertEqual(launcher.os.environ['OPCFLOW_AGENT_ROLE'], 'coordinator')
+
+    def test_nested_coordinator_template_is_rejected(self):
+        with self.assertRaisesRegex(launcher.PolicyError, 'nested Coordinator'):
+            launcher.effective_role('coordinator', self.root, self.config, {'template':'coordinator', 'parent':'t9'})
+        with mock.patch.dict('os.environ', {'HC_TERMINAL_ID':'t1'}), \
+             mock.patch.object(launcher, 'core_terminal', return_value={'template':'coordinator', 'parent':'t9'}), \
+             mock.patch('shutil.which', return_value='/bin/codex'), mock.patch('os.execvp') as execute:
+            self.assertEqual(self.call('launch', '--role', 'coordinator')[0], 2)
+        execute.assert_not_called()
+
+    def test_direct_coordinator_launch_without_template_metadata_is_preserved(self):
+        # A user running the launcher directly keeps working, even inside a nested terminal.
+        for terminal in (None, {'parent':'t9'}, {'template':None, 'parent':None}):
+            with self.subTest(terminal=terminal):
+                self.assertEqual(launcher.effective_role('coordinator', self.root, self.config, terminal)['role'], 'coordinator')
 
     def test_missing_executable_fails_before_exec(self):
         with mock.patch('shutil.which', return_value=None), mock.patch('os.execvp') as execute:
@@ -77,16 +163,25 @@ class AgentLauncherTest(unittest.TestCase):
                 self.assertEqual(self.call('launch', '--role', 'developer')[0], 2)
                 execute.assert_not_called()
 
-    def test_labelled_worker_executes_correct_role(self):
-        resolved = launcher.effective_role('researcher', self.root, self.config)
-        labels = {'flow':'herdr-simple', 'role':'researcher', 'workspace':str(self.root),
+    def test_labelled_worker_executes_its_own_role(self):
+        resolved = launcher.effective_role('developer', self.root, self.config)
+        labels = {'flow':'herdr-simple', 'role':'developer', 'workspace':str(self.root),
                   'launch_digest':resolved['launch_digest'], 'agent':'codex', 'model':resolved['model']}
-        with mock.patch.dict('os.environ', {'HC_TERMINAL_ID':'t8'}), \
-             mock.patch.object(launcher, 'core_terminal', return_value={'labels':labels}), \
-             mock.patch('shutil.which', return_value='/bin/codex'), mock.patch('os.execvp', side_effect=SystemExit(99)) as execute:
-            with self.assertRaises(SystemExit):
-                self.call('launch', '--role', 'reviewer')
-        self.assertEqual(execute.call_args.args[1], resolved['argv'])
+        for template in (None, 'developer', 'dev'):
+            # A legacy template name is accepted only when its canonical role matches the label.
+            with self.subTest(template=template), mock.patch.dict('os.environ', {'HC_TERMINAL_ID':'t8'}), \
+                 mock.patch.object(launcher, 'core_terminal', return_value={'labels':labels, 'template':template, 'parent':'t9'}), \
+                 mock.patch('shutil.which', return_value='/bin/codex'), mock.patch('os.execvp', side_effect=SystemExit(99)) as execute:
+                with self.assertRaises(SystemExit):
+                    self.call('launch', '--role', 'developer')
+            self.assertEqual(execute.call_args.args[1], resolved['argv'])
+        for template, command_role in (('review', 'developer'), ('developer', 'reviewer'), (None, 'reviewer')):
+            with self.subTest(template=template, command_role=command_role), \
+                 mock.patch.dict('os.environ', {'HC_TERMINAL_ID':'t8'}), \
+                 mock.patch.object(launcher, 'core_terminal', return_value={'labels':labels, 'template':template, 'parent':'t9'}), \
+                 mock.patch('shutil.which', return_value='/bin/codex'), mock.patch('os.execvp') as execute:
+                self.assertEqual(self.call('launch', '--role', command_role)[0], 2)
+            execute.assert_not_called()
 
     def test_native_exec_integration_uses_a_fake_cli_and_never_shell_expands_model(self):
         import subprocess

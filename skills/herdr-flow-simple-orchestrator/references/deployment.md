@@ -3,16 +3,19 @@
 The repository contains the skill, native launcher and templates. Resolve the
 skill's canonical directory to locate its repository; run these commands there.
 The existing deployment convention uses symlinks, so source updates are read on
-the next invocation. The old repository compatibility entry has been retired. Formal deployment
-still uses symlinks directly to the canonical launcher.
+the next invocation. The old repository compatibility entry and the formal
+`herdr-flow` release system have been retired; deployment links repository files
+directly and needs no Python package, lock file or release receipt.
 
 ```bash
 ./deploy-skills.sh --default-flow --dry-run
 ./deploy-skills.sh --default-flow
 ```
 
-This deploys the native launcher, schema 3 role configuration, generic templates,
-the flow-roles configuration panel and quick-tabs toolbar entry when available,
+This deploys the native launcher, schema 3 role configuration, the seven
+name-matched role templates (`coordinator`, `researcher`, `scope`, `document`,
+`developer`, `reviewer`, `tester`), the flow-roles configuration panel and
+quick-tabs toolbar entry when available,
 skills and CLI global routing. It does not launch an agent, request a model,
 restart Core, switch layout or install status hooks. Runtime/routing preflight
 runs before default flow is enabled. Preserve user-owned settings.
@@ -28,6 +31,14 @@ For just launcher/config/templates:
 to repository `scripts/agent_launcher.py`. Existing links to the old entry are
 repointed by deployment. The repository-owned dangling legacy configuration link
 is removed; live/unowned old configuration requires migration first.
+
+Every target is checked before the first write. A role template that exists as
+different content, as a link to another source, or as a directory stops deployment
+with nothing written. The retired `dev`, `review`, `test` and `bug-*` templates
+are removed only when deployment can prove they came from this repository: a link
+whose target is exactly the retired repository source, or a file whose content
+matches the last content this repository shipped. Anything else, including
+`*.pre-model-policy` backups, is kept and reported for manual review.
 
 Read [configuration](../../../docs/herdr-flow/SIMPLE_FLOW_CONFIGURATION.md) for
 paths, overrides and model/permission settings. Missing global config uses the

@@ -89,7 +89,7 @@ TRAE adapter 用官方 RPC 收集逻辑会话；其他来源复用日志/数据�
 - 日志回收仅支持受管来源与普通 JSONL；Fork 先 dry-run，操作结果通过持久化 operation ID 避免重建。
 - 目标 machine、agent 和逻辑 ID 一起构成会话身份。索引、源数据和修改留在所属机器。
 - helper 需要在每个目标 host 安装；目前验证 macOS arm64 + Linux x86_64，Windows helper 未支持。
-- Python scanner 留作历史测试，现有会话 UI 不运行 Python；整仓部署脚本的 `herdr-flow` 部分另有 Python 依赖。
+- Python scanner 留作历史测试，现有会话 UI 不运行 Python；整仓部署脚本的角色配置校验与模板摘要需要 Python 3.11+（或 3.10 加 tomli）。
 
 详见 [Sessions README](sessions/README.md) 和 [adapter 架构说明](../../docs/research/herdr-sessions-adapter-architecture.md)。
 
@@ -128,7 +128,8 @@ sh config/herdr-mod/emacs-terminal-link/sync-editor.sh
 ./deploy-herdr.sh --dry-run --no-switch
 ```
 
-整仓 `deploy-herdr.sh` 还管理 `herdr-flow`，要求其 Python 环境/preflight；有未提交变更时按需要使用 `--allow-dirty`。
+整仓 `deploy-herdr.sh` 同时部署原生 Agent launcher、角色配置与七个角色模板；所有目标先 preflight 再写入，
+内容不同的同名目标会保留并报错。
 只安装某个 mod 时，将完整目录软链接到 `~/.config/herdr-app/mods/<name>` 并 check，再按该 mod 的 README 注册入口。
 这是个人 layout/mod，不应直接改会被 Herdr 升级覆盖的 shipped 目录。已经存在的非软链接 override 不应覆盖。
 

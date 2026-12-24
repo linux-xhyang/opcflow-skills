@@ -54,10 +54,27 @@ opc-agent-model launch --role coordinator --workspace /abs/source --dry-run
 ```
 
 show/resolve 不启动 agent，不写配置；check-command 校验可执行文件。
-launch --dry-run 只显示参数。真实 launch 使用 execvp。worker 启动时优先读取
-Core labels 的逻辑 role/workspace，核对 launch_digest 与 agent/model 标签后执行。
-模板的 reviewer 默认参数不会覆盖 researcher 标签。环境中的 HC_TERMINAL_ID 若已失效，
-会拒绝启动；可在核实当前终端后使用 --terminal 指定当前地址，不自动猜测其他会话。
+launch --dry-run 只显示参数。真实 launch 使用 execvp。worker 启动时读取 Core
+labels 的逻辑 role/workspace，核对 launch_digest 与 agent/model 标签后执行。
+命令角色、`labels.role` 与已知的受管模板名称必须一致，否则拒绝启动；labels 不会
+把命令改派给另一个角色。环境中的 HC_TERMINAL_ID 若已失效，会拒绝启动；可在核实
+当前终端后使用 --terminal 指定当前地址，不自动猜测其他会话。
+
+## 角色模板与 Coordinator 入口
+
+Herdr Core 角色模板共七个，源在 `config/herdr-core/templates/`，文件名、
+front-matter `name` 与角色名一致：coordinator、researcher、scope、document、
+developer、reviewer、tester。每个模板执行 `opc-agent-model launch --role NAME`。
+
+- coordinator 模板是 Coordinator 的独立入口，以无 parent 方式启动，使用 coordinator
+  角色配置，不需要 worker labels，也不参与 worker 的 singleton 管理。嵌套的
+  coordinator 模板启动会被拒绝，通过它启动的 worker 同样会被拒绝。
+- 其余六个模板启动角色 worker，由 Coordinator 用 `hc run ROLE TASK` 派发并带上
+  显式 parent 与 labels。通过这六个模板启动的终端必须具有 Coordinator parent 和
+  Simple Flow worker labels，否则 launcher 拒绝启动，不会产生无人管理的 worker。
+- 旧模板名 dev、review、test 只用于识别迁移前启动的终端，分别对应 developer、
+  reviewer、tester。无法识别的自定义模板不做推断，也不会因此被拒绝。
+- 直接运行 launcher（例如 `opc-agent-model launch --role coordinator`）的行为不变。
 
 ## 生效与复用
 
@@ -76,13 +93,18 @@ set/next/apply/task/notify/collect/pool/control 命令已移除；任务改用�
 
 ## 部署
 
-`./deploy-skills.sh --default-flow` 一次部署 launcher、schema 3 配置、generic templates、
+`./deploy-skills.sh --default-flow` 一次部署 launcher、schema 3 配置、七个角色模板、
 技能及各 CLI 默认规则，先执行 runtime/routing 预检查；可加 --dry-run 预览。
 仅部署 launcher/配置/模板使用 `./deploy-herdr.sh --simple-only`；--models-only 为兼容名称。
+部署把七个模板软链接到 `${HERDR_TEMPLATES_DIR:-~/.config/herdr-core/templates}`，
+所有目标先 preflight 再写入。旧的 dev/review/test 与 bug-* 模板只有在链接目标或
+内容摘要与本仓库已知版本完全一致时才退役；无法确认归属的条目和
+`*.pre-model-policy` 备份会保留并告警，需人工确认后处理。
 可用 `--dry-run` 预览。`OPCFLOW_MODEL_BIN_DIR` 指定 bin；旧部署变量
 `OPCFLOW_MODEL_POLICY_DST` 仅兼容目标路径，运行时自定义路径请统一使用
 `OPCFLOW_AGENTS_ROLE_CONFIG`。已有配置不覆盖；旧格式先迁移后部署。
 全局默认路由通过 `python3 scripts/deploy_default_flow.py --help` 查看部署入口。
+合并 Aider 全局入口的 YAML 配置需要 Python 环境安装 PyYAML；其他入口不需要。
 原生 hook 安装由 Herdr/对应 CLI 的现有集成负责；本轮没有安装或修改全局 hook。
 
 ## 脚本整理
@@ -90,8 +112,8 @@ set/next/apply/task/notify/collect/pool/control 命令已移除；任务改用�
 实际实现集中在 `scripts/agent_launcher.py`，包含纯配置解析和原生 CLI launcher。
 `agent_role_skills.py` 保留技能路径解析，`deploy_default_flow.py` 保留全局规则部署。
 旧 `agent_model_policy.py`、`agent_runtime_policy.py` 已移除。
-旧 `agent-model-policy.py` 兼容链接已移除；正式部署的 opc-agent-model
-直接软链接到 agent_launcher.py，技能和其他正式部署继续使用软链接。
+旧 `agent-model-policy.py` 兼容链接已移除；部署的 opc-agent-model
+直接软链接到 agent_launcher.py，技能和其他部署继续使用软链接。
 
 部署会把现有 opc-agent-model 直接更新到 agent_launcher.py，不依赖旧兼容入口；
 只删除已核验属于本仓库的失效旧配置链接，用户自己的旧配置须先迁移。

@@ -114,11 +114,19 @@ class RuntimePolicyTest(unittest.TestCase):
     def test_repo_defaults_and_legacy_migration_detection(self):
         with mock.patch.dict('os.environ', {'XDG_CONFIG_HOME': str(self.root)}, clear=True):
             config = policy.load_config(self.workspace)
+            # Without a machine file the repository example is the source. Its
+            # checked-in models may be pinned or omitted, so the expected model
+            # comes from the example itself; pinned and native resolution are
+            # covered by the dedicated fixtures above.
+            self.assertEqual(config['global_source'], str(policy.EXAMPLE))
+            example = policy._read(policy.EXAMPLE)
             expected = {'coordinator':'codex', 'researcher':'codex', 'scope':'codex',
                         'developer':'claude', 'reviewer':'claude', 'document':'traex', 'tester':'traex'}
             for role, agent in expected.items():
                 result = policy.resolve_role(config, role)
-                self.assertEqual((result['agent'], result['model']), (agent, None))
+                declared = example.get('roles', {}).get(role, {})
+                model = declared.get('model', example['agents'][agent].get('model')) or None
+                self.assertEqual((result['agent'], result['model']), (agent, model))
             old = self.root / 'opcflow/agent-model-policy.toml'
             old.parent.mkdir()
             old.write_text('old')

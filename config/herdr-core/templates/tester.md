@@ -1,5 +1,5 @@
 ---
-name: test
+name: tester
 description: 运行测试套件：统计通过/失败，失败分流根因，不修代码只报告
 command: zsh -ic 'exec opc-agent-model launch --role tester'
 ---
@@ -13,5 +13,5 @@ command: zsh -ic 'exec opc-agent-model launch --role tester'
    - `flake`：偶发失败（重跑一次验证）
 3. **不修代码**：只报告，不动实现。
 4. **汇报**（用任务里给出的汇报地址）：
-   `hc send <协调者地址> "test 结论：通过 X / 失败 Y（code N / env M / flake K），失败用例：…"`
+   `hc send <协调者地址> "tester: 通过 X / 失败 Y（code N / env M / flake K），失败用例：…"`
    详情写入文件，汇报里发路径。

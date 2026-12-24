@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# deploy-herdr.sh — 部署 Herdr app 子系统与事务化 herdr-flow release。
+# deploy-herdr.sh — 部署 Herdr app 子系统、原生 Agent launcher 与七个角色模板。
 # 兼容 macOS 自带 bash 3.2 与 Linux bash。
 
 set -euo pipefail
@@ -10,83 +10,30 @@ usage() {
 
   无选项            部署并切换到 emacs-main layout
   -n, --dry-run     只预览，不修改文件或切换 layout
-  --allow-dirty     显式部署带独立身份的 development release
   --no-switch       部署后不切换到 emacs-main layout
-  --simple-only     仅部署轻量 launcher、角色配置、generic templates 与配置面板
+  --simple-only     仅部署轻量 launcher、角色配置、七个角色模板与配置面板
   --models-only     --simple-only 的兼容名称
-  rollback TARGET   回滚到精确 retained receipt 或 release
-  recover --complete OPERATION_ID
-  recover --rollback OPERATION_ID
-                    显式完成或回退已激活的中断事务
-  doctor            只读检查部署状态
-  diagnose OPERATION_ID
-                    只读解释一个部署事务及恢复选项
-  gc [PLAN_DIGEST]  无 digest 时只生成计划；有 digest 时执行该计划
-  support-bundle OUTPUT
-                    导出严格脱敏的部署支持包
   -h, --help        显示本帮助
+
+所有目标先完成 preflight，再执行写入。内容不同的同名文件、指向其他来源的链接
+和目录一律保留并报错，不覆盖。旧 dev/review/test 与 bug-* 模板只有在链接目标或
+内容摘要与本仓库已知版本完全一致时才退役；无法证明归属的条目保留并告警。
 
 目标目录:
   Herdr app         ${HERDR_APP_HOME:-~/.config/herdr-app}
   Herdr mods        ${HERDR_MODS_DIR:-<Herdr app>/mods}
   Herdr layouts     ${HERDR_LAYOUTS_DIR:-<Herdr app>/layouts}
-  Herdr core        ${HERDR_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/herdr-core}
-  Generic templates ${HERDR_TEMPLATES_DIR:-<Herdr core>/templates}
+  Herdr core        ${HERDR_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core}
+  Role templates    ${HERDR_TEMPLATES_DIR:-<Herdr core>/templates}
 EOF
 }
 
 DRY_RUN=0
 NO_SWITCH=0
-ALLOW_DIRTY=0
 MODELS_ONLY=0
-FLOW_ACTION=apply
-FLOW_ARGUMENT_1=
-FLOW_ARGUMENT_2=
-case "${1:-}" in
-  rollback)
-    [ "$#" -eq 2 ] || { usage >&2; exit 2; }
-    FLOW_ACTION=rollback
-    FLOW_ARGUMENT_1="$2"
-    shift 2
-    ;;
-  recover)
-    [ "$#" -eq 3 ] || { usage >&2; exit 2; }
-    case "$2" in
-      --complete|--rollback) FLOW_ARGUMENT_1="$2" ;;
-      *) usage >&2; exit 2 ;;
-    esac
-    FLOW_ACTION=recover
-    FLOW_ARGUMENT_2="$3"
-    shift 3
-    ;;
-  doctor)
-    [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-    FLOW_ACTION=doctor
-    shift
-    ;;
-  diagnose)
-    [ "$#" -eq 2 ] || { usage >&2; exit 2; }
-    FLOW_ACTION=diagnose
-    FLOW_ARGUMENT_1="$2"
-    shift 2
-    ;;
-  gc)
-    [ "$#" -le 2 ] || { usage >&2; exit 2; }
-    FLOW_ACTION=gc
-    FLOW_ARGUMENT_1="${2:-}"
-    shift "$#"
-    ;;
-  support-bundle)
-    [ "$#" -eq 2 ] || { usage >&2; exit 2; }
-    FLOW_ACTION=support-bundle
-    FLOW_ARGUMENT_1="$2"
-    shift 2
-    ;;
-esac
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -n|--dry-run) DRY_RUN=1 ;;
-    --allow-dirty) ALLOW_DIRTY=1 ;;
     --no-switch)  NO_SWITCH=1 ;;
     --simple-only|--models-only) MODELS_ONLY=1 ;;
     -h|--help)    usage; exit 0 ;;
@@ -99,7 +46,11 @@ REPO_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODS_SRC="$REPO_DIR/config/herdr-mod"
 LAYOUTS_SRC="$REPO_DIR/config/herdr-layout"
 HERDR_APP_SRC="$REPO_DIR/config/herdr-app"
-GENERIC_TEMPLATES_SRC="$REPO_DIR/config/herdr-core/generic-templates"
+TEMPLATES_SRC="$REPO_DIR/config/herdr-core/templates"
+ROLE_TEMPLATE_NAMES="coordinator researcher scope document developer reviewer tester"
+# Retired template sources, relative to config/herdr-core. A link is retired only
+# when its raw target is exactly one of these paths inside this repository.
+RETIRED_TEMPLATE_SOURCES="generic-templates/dev.md generic-templates/review.md generic-templates/test.md templates/bug-analyzer.md templates/bug-committer.md templates/bug-developer.md templates/bug-reviewer.md templates/bug-tester.md"
 
 HERDR_APP_DST="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 MODS_DST="${HERDR_MODS_DIR:-$HERDR_APP_DST/mods}"
@@ -107,7 +58,7 @@ LAYOUTS_DST="${HERDR_LAYOUTS_DIR:-$HERDR_APP_DST/layouts}"
 HERDR_KEYS_DST="${HERDR_KEYS_FILE:-$HERDR_APP_DST/keys.json}"
 HERDR_PROGRAMS_DST="${HERDR_PROGRAMS_FILE:-$HERDR_APP_DST/programs.json}"
 HERDR_CORE_DST="${HERDR_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core}"
-GENERIC_TEMPLATES_DST="${HERDR_TEMPLATES_DIR:-$HERDR_CORE_DST/templates}"
+TEMPLATES_DST="${HERDR_TEMPLATES_DIR:-$HERDR_CORE_DST/templates}"
 MODEL_POLICY_DST="${OPCFLOW_AGENTS_ROLE_CONFIG:-${OPCFLOW_MODEL_POLICY_DST:-${XDG_CONFIG_HOME:-$HOME/.config}/opcflow/agents_role.toml}}"
 MODEL_BIN_DIR="${OPCFLOW_MODEL_BIN_DIR:-$HOME/.local/bin}"
 
@@ -120,44 +71,9 @@ do_mkdir() { if [ "$DRY_RUN" -eq 0 ]; then mkdir -p "$1"; else printf '    mkdir
 do_rm() { if [ "$DRY_RUN" -eq 0 ]; then rm "$1"; else printf '    rm %s\n' "$1"; fi; }
 do_ln() { if [ "$DRY_RUN" -eq 0 ]; then ln -s "$1" "$2"; else printf '    ln -s %s %s\n' "$1" "$2"; fi; }
 
-flow_cli() {
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$REPO_DIR/src" \
-    python3 -m herdr_flow deploy "$@"
-}
-
 if ! command -v python3 >/dev/null 2>&1; then
-  printf 'herdr-flow 部署需要 Python 3.11 或 3.12。\n' >&2
+  printf 'Herdr 部署需要 python3。\n' >&2
   exit 10
-fi
-
-if [ "$FLOW_ACTION" != apply ]; then
-  case "$FLOW_ACTION" in
-    rollback) flow_cli rollback "$FLOW_ARGUMENT_1" --json ;;
-    recover) flow_cli recover "$FLOW_ARGUMENT_2" "$FLOW_ARGUMENT_1" --json ;;
-    doctor) flow_cli doctor --json ;;
-    diagnose) flow_cli diagnose "$FLOW_ARGUMENT_1" --json ;;
-    gc)
-      if [ -n "$FLOW_ARGUMENT_1" ]; then
-        flow_cli gc --apply-plan "$FLOW_ARGUMENT_1" --json
-      else
-        flow_cli gc --json
-      fi
-      ;;
-    support-bundle) flow_cli support-bundle "$FLOW_ARGUMENT_1" --json ;;
-  esac
-  exit $?
-fi
-
-flow_apply_arguments=""
-if [ "$ALLOW_DIRTY" -eq 1 ]; then
-  flow_apply_arguments="--allow-dirty"
-fi
-
-if [ "$DRY_RUN" -eq 0 ] && [ "$MODELS_ONLY" -eq 0 ]; then
-  step "herdr-flow 只读 preflight"
-  # shellcheck disable=SC2086
-  flow_cli apply --repository "$REPO_DIR" --dry-run $flow_apply_arguments --json
-  done_ "herdr-flow preflight 通过"
 fi
 
 link_path() {
@@ -200,37 +116,163 @@ link_file_path() {
   fi
 }
 
-generic_template_matches() {
-  python3 - "$1" "$2" "$3" <<'PY'
-from pathlib import Path
-import sys
-source, destination, name = sys.argv[1:]
-roles = {'dev': 'developer', 'review': 'reviewer', 'test': 'tester'}
-legacy = {'dev': "zsh -ic 'exec traex --model GPT-5.6-Sol'",
-          'review': "zsh -ic 'exec traex --model GPT-6.2-Sol'",
-          'test': "zsh -ic 'exec traex'"}
-if name not in roles:
-    raise SystemExit(1)
-text = Path(source).read_text()
-old = text.replace("command: zsh -ic 'exec opc-agent-model launch --role " + roles[name] + "'",
-                   'command: ' + legacy[name], 1)
-raise SystemExit(0 if Path(destination).read_text() in (text, old) else 1)
-PY
+# Every directory this deployment writes into must be usable: the directory and
+# each of its ancestors either do not exist yet or resolve to a directory.
+preflight_directory() {
+  local path="$1" probe parent
+  probe="$path"
+  while :; do
+    if { [ -L "$probe" ] || [ -e "$probe" ]; } && [ ! -d "$probe" ]; then
+      printf '部署目标不是可用的目录，未写入任何内容: %s\n' "$probe" >&2
+      exit 2
+    fi
+    parent="$(dirname "$probe")"
+    [ "$parent" = "$probe" ] && break
+    probe="$parent"
+  done
 }
 
-link_generic_template() {
-  local target="$1" dst="$2" name="$3"
-  if [ -f "$dst" ] && [ ! -L "$dst" ] && ! cmp -s "$target" "$dst" && generic_template_matches "$target" "$dst" "$name"; then
-    local backup="$dst.pre-model-policy"
-    if [ ! -e "$backup" ]; then
-      if [ "$DRY_RUN" -eq 0 ]; then cp -p "$dst" "$backup"; else printf '    backup %s -> %s\n' "$dst" "$backup"; fi
+# The launcher link may be replaced only when it is exactly the current
+# repository link or the recognized legacy repository link.
+preflight_launcher_link() {
+  local dst="$1" current="$2" legacy="$3" raw
+  if [ -L "$dst" ]; then
+    raw="$(readlink "$dst")"
+    if [ "$raw" != "$current" ] && [ "$raw" != "$legacy" ]; then
+      printf '原生 launcher 部署目标是指向其他来源的链接，未覆盖: %s\n' "$dst" >&2
+      exit 2
     fi
-    do_rm "$dst"
-    do_ln "$target" "$dst"
-    done_ "generic template: $name 迁移旧版副本，原文件保存在 $backup"
-  else
-    link_file_path "$target" "$dst" "generic template: $name"
+  elif [ -e "$dst" ]; then
+    if [ ! -f "$dst" ] || ! cmp -s "$current" "$dst"; then
+      printf '原生 launcher 部署目标存在不同内容或不是普通文件，未覆盖: %s\n' "$dst" >&2
+      exit 2
+    fi
   fi
+}
+
+# A destination that is a link to another source is never replaced.
+preflight_foreign_link() {
+  local dst="$1" owner="$2" label="$3"
+  if [ -L "$dst" ] && [ "$(readlink "$dst")" != "$owner" ]; then
+    printf '%s目标是指向其他来源的链接，未覆盖: %s\n' "$label" "$dst" >&2
+    exit 2
+  fi
+}
+
+file_digest() {
+  python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
+}
+
+# Last content this repository shipped for each retired template name. A regular
+# file is retired only when its digest is one of these values.
+retired_template_digests() {
+  case "$1" in
+    bug-analyzer.md)  echo "d5d0567583b03861855d7a84e2f032ed0af07f4871aa6e95dc7bdc862fcc2000" ;;
+    bug-committer.md) echo "73daa082d31fdde87147f2f1628b8a8c82ea58ddf217e4930920dad58ec8389e" ;;
+    bug-developer.md) echo "431412e2ac23b0b0ad1115103198d0b5d777d8f22f833d3191c2b8ea59f8f2a8" ;;
+    bug-reviewer.md)  echo "3691fafe1fde13c8617659f0fef2acf339edc8e689d4424fde558cddeda3394a" ;;
+    bug-tester.md)    echo "07f49343453ba166bf2d66aa43d36122754840696bb3b551b71e3c22abcb6feb" ;;
+    dev.md)           echo "3b07911883a0307549f6586a999b11e2c52af9557d2efddb5543cab4bd0b2716 328fa7d35a40a75c8ed4f6b956e8e38a322a0915e0b6e8f4f49201a582364518" ;;
+    review.md)        echo "bd9a89d1758e77cf8cdc2de46a78b3903ca3a47f0a08b5158e8c1f8032cfb202 eb7498351c3dfa339ec318f63740bfb83b2e5207208af4c6f157982bc7096a2f" ;;
+    test.md)          echo "ae8f9ceccc109131fb05783c021433f5e7520d72f4d9a0890ab8f6562191dc1e a8af4124543c5dcbc61d9c43cb81fa71db11673061ab6004bf7072165eabbd92" ;;
+    *)                echo "" ;;
+  esac
+}
+
+# Print the repository-relative source when a link's raw target is exactly a
+# known retired repository source inside this checkout; otherwise print nothing.
+retired_template_link_source() {
+  local dst="$1" raw relative
+  [ -L "$dst" ] || return 0
+  raw="$(readlink "$dst")"
+  for relative in $RETIRED_TEMPLATE_SOURCES; do
+    if [ "$raw" = "$REPO_DIR/config/herdr-core/$relative" ]; then
+      echo "$relative"
+      return 0
+    fi
+  done
+}
+
+# Classify one obsolete entry: "link" or "file" when this repository can prove
+# it is an unmodified retired entry, otherwise "preserve: REASON".
+retired_template_verdict() {
+  local dst="$1" name="$2" digest expected
+  if [ -L "$dst" ]; then
+    if [ -n "$(retired_template_link_source "$dst")" ]; then
+      echo "link"
+    else
+      echo "preserve: 链接指向其他来源"
+    fi
+  elif [ -f "$dst" ]; then
+    digest="$(file_digest "$dst")"
+    for expected in $(retired_template_digests "$name"); do
+      if [ "$digest" = "$expected" ]; then
+        echo "file"
+        return 0
+      fi
+    done
+    echo "preserve: 内容与本仓库已知版本不同"
+  else
+    echo "preserve: 不是普通文件或链接"
+  fi
+}
+
+# Reject a role-template collision before any deploy write. A target may be
+# replaced only when it is already this repository's exact link, or a regular
+# file whose content is byte-identical to the repository source.
+preflight_role_template() {
+  local src="$1" dst="$2"
+  if [ -L "$dst" ]; then
+    if [ "$(readlink "$dst")" != "$src" ]; then
+      printf '角色模板目标是指向其他来源的链接，未覆盖: %s\n' "$dst" >&2
+      exit 2
+    fi
+  elif [ -e "$dst" ]; then
+    if [ ! -f "$dst" ] || ! cmp -s "$src" "$dst"; then
+      printf '角色模板目标存在不同内容或不是普通文件，未覆盖: %s\n' "$dst" >&2
+      exit 2
+    fi
+  fi
+}
+
+# Retire only the obsolete dev/review/test and bug-* entries this repository can
+# prove it owns. Everything else is preserved and reported, never cleaned up.
+retire_obsolete_templates() {
+  local name dst verdict
+  for name in dev.md review.md test.md bug-analyzer.md bug-committer.md bug-developer.md bug-reviewer.md bug-tester.md; do
+    dst="$TEMPLATES_DST/$name"
+    { [ -e "$dst" ] || [ -L "$dst" ]; } || continue
+    verdict="$(retired_template_verdict "$dst" "$name")"
+    case "$verdict" in
+      link|file)
+        do_rm "$dst"
+        done_ "退役已确认属于本仓库的旧模板: $dst"
+        ;;
+      *)
+        warn "保留无法确认归属的旧模板，需人工确认后处理: $dst（${verdict#preserve: }）"
+        ;;
+    esac
+  done
+  for dst in "$TEMPLATES_DST"/bug-*.md; do
+    { [ -e "$dst" ] || [ -L "$dst" ]; } || continue
+    case " bug-analyzer.md bug-committer.md bug-developer.md bug-reviewer.md bug-tester.md " in
+      *" ${dst##*/} "*) continue ;;
+    esac
+    warn "保留未知的 bug-* 模板，需人工确认后处理: $dst"
+  done
+  for dst in "$TEMPLATES_DST"/*.pre-model-policy; do
+    [ -e "$dst" ] || continue
+    warn "保留旧模板备份，需人工确认后删除: $dst"
+  done
+}
+
+deploy_role_templates() {
+  local name
+  [ -d "$TEMPLATES_DST" ] || do_mkdir "$TEMPLATES_DST"
+  for name in $ROLE_TEMPLATE_NAMES; do
+    link_file_path "$TEMPLATES_SRC/$name.md" "$TEMPLATES_DST/$name.md" "role template: $name"
+  done
+  retire_obsolete_templates
 }
 
 step "部署原生 Agent launcher 与角色配置"
@@ -273,29 +315,55 @@ if [ "$legacy_policy_dst" != "$MODEL_POLICY_DST" ]; then
     exit 2
   fi
 fi
-# Reject launcher collisions before changing any deployment path.
-for model_dst in "$MODEL_BIN_DIR/opc-agent-model"; do
-  model_src="$model_tool_src"
-  if [ -e "$model_dst" ] && [ ! -L "$model_dst" ] && { [ ! -f "$model_dst" ] || ! cmp -s "$model_src" "$model_dst"; }; then
-    printf '原生 launcher 部署目标存在不同内容，未覆盖: %s\n' "$model_dst" >&2
-    exit 2
-  fi
-done
+# Reject launcher collisions before changing any deployment path. Only the exact
+# current and the recognized legacy repository launcher links may be replaced.
+preflight_launcher_link "$MODEL_BIN_DIR/opc-agent-model" "$model_tool_src" "$REPO_DIR/scripts/agent-model-policy.py"
 if { [ -L "$MODEL_BIN_DIR/opc-specs" ] && [ "$(readlink "$MODEL_BIN_DIR/opc-specs")" != "$specs_tool_src" ]; } || { [ -e "$MODEL_BIN_DIR/opc-specs" ] && [ ! -L "$MODEL_BIN_DIR/opc-specs" ] && { [ ! -f "$MODEL_BIN_DIR/opc-specs" ] || ! cmp -s "$specs_tool_src" "$MODEL_BIN_DIR/opc-specs"; }; }; then
   printf 'specs CLI 部署目标已有其他内容或链接，未覆盖: %s\n' "$MODEL_BIN_DIR/opc-specs" >&2
   exit 2
 fi
-for model_name in dev review test; do
-  model_dst="$GENERIC_TEMPLATES_DST/$model_name.md"
-  model_src="$GENERIC_TEMPLATES_SRC/$model_name.md"
-  if [ -e "$model_dst" ] && [ ! -L "$model_dst" ] && { [ ! -f "$model_dst" ] || ! generic_template_matches "$model_src" "$model_dst" "$model_name"; }; then
-    printf 'generic template 目标存在不同内容，未覆盖: %s\n' "$model_dst" >&2
+# Every directory written by this mode must be usable before the first write.
+preflight_directory "$MODEL_BIN_DIR"
+preflight_directory "$(dirname "$MODEL_POLICY_DST")"
+preflight_directory "$TEMPLATES_DST"
+for lightweight_name in flow-roles quick-tabs specs; do
+  if [ -d "$MODS_SRC/$lightweight_name" ]; then
+    preflight_directory "$MODS_DST"
+    break
+  fi
+done
+if [ "$MODELS_ONLY" -eq 0 ]; then
+  if [ -d "$MODS_SRC" ]; then
+    preflight_directory "$MODS_DST"
+    for src in "$MODS_SRC"/*/; do
+      [ -d "$src" ] || continue
+      name="${src%/}"; name="${name##*/}"
+      preflight_foreign_link "$MODS_DST/$name" "$MODS_SRC/$name" "Herdr mod "
+    done
+  fi
+  if [ -d "$LAYOUTS_SRC" ]; then
+    preflight_directory "$LAYOUTS_DST"
+    for src in "$LAYOUTS_SRC"/*.json; do
+      [ -f "$src" ] || continue
+      preflight_foreign_link "$LAYOUTS_DST/${src##*/}" "$src" "Herdr layout "
+    done
+  fi
+  # The merged app files are rewritten in place; a link or other file type is kept.
+  preflight_directory "$(dirname "$HERDR_PROGRAMS_DST")"
+  for app_file in "$HERDR_KEYS_DST" "$HERDR_PROGRAMS_DST"; do
+    if [ -L "$app_file" ] || { [ -e "$app_file" ] && [ ! -f "$app_file" ]; }; then
+      printf 'Herdr app 配置目标是链接或不是普通文件，未覆盖: %s\n' "$app_file" >&2
+      exit 2
+    fi
+  done
+fi
+for template_name in $ROLE_TEMPLATE_NAMES; do
+  template_src="$TEMPLATES_SRC/$template_name.md"
+  if [ ! -f "$template_src" ]; then
+    printf '角色模板源码缺失: %s\n' "$template_src" >&2
     exit 2
   fi
-  if [ -f "$model_dst" ] && [ ! -L "$model_dst" ] && ! cmp -s "$model_src" "$model_dst" && [ -e "$model_dst.pre-model-policy" ] && ! cmp -s "$model_dst" "$model_dst.pre-model-policy"; then
-    printf '旧模板备份目标存在不同内容，未覆盖: %s\n' "$model_dst.pre-model-policy" >&2
-    exit 2
-  fi
+  preflight_role_template "$template_src" "$TEMPLATES_DST/$template_name.md"
 done
 [ -d "$MODEL_BIN_DIR" ] || do_mkdir "$MODEL_BIN_DIR"
 [ -d "$(dirname "$MODEL_POLICY_DST")" ] || do_mkdir "$(dirname "$MODEL_POLICY_DST")"
@@ -321,10 +389,7 @@ if [ "$MODELS_ONLY" -eq 1 ]; then
       link_path "$lightweight_src" "$lightweight_dst" "轻量 mod: $lightweight_name"
     fi
   done
-  [ -d "$GENERIC_TEMPLATES_DST" ] || do_mkdir "$GENERIC_TEMPLATES_DST"
-  for model_name in dev review test; do
-    link_generic_template "$GENERIC_TEMPLATES_SRC/$model_name.md" "$GENERIC_TEMPLATES_DST/$model_name.md" "$model_name"
-  done
+  deploy_role_templates
   done_ "原生 launcher 部署完成；未启动 agent 或切换 layout"
   exit 0
 fi
@@ -368,18 +433,9 @@ else
   warn "未找到 config/herdr-layout"
 fi
 
-step "部署 Herdr 通用 templates"
-printf '    源:   %s\n    目标: %s\n' "$GENERIC_TEMPLATES_SRC" "$GENERIC_TEMPLATES_DST"
-if [ -d "$GENERIC_TEMPLATES_SRC" ]; then
-  [ -d "$GENERIC_TEMPLATES_DST" ] || do_mkdir "$GENERIC_TEMPLATES_DST"
-  for src in "$GENERIC_TEMPLATES_SRC"/*.md; do
-    [ -f "$src" ] || continue
-    name="${src##*/}"
-    link_generic_template "$src" "$GENERIC_TEMPLATES_DST/$name" "${name%.md}"
-  done
-else
-  warn "未找到 config/herdr-core/generic-templates"
-fi
+step "部署 Herdr 角色模板"
+printf '    源:   %s\n    目标: %s\n' "$TEMPLATES_SRC" "$TEMPLATES_DST"
+deploy_role_templates
 
 step "合并 Herdr 快捷键"
 keys_src="$HERDR_APP_SRC/keys.json"
@@ -507,17 +563,6 @@ else:
 for key_path in conflicts:
     print("    [warn] 保留已有冲突配置: " + key_path)
 PY
-fi
-
-step "部署 herdr-flow release 与受管 Herdr templates"
-if [ "$DRY_RUN" -eq 1 ]; then
-  # shellcheck disable=SC2086
-  flow_cli apply --repository "$REPO_DIR" --dry-run $flow_apply_arguments --json
-  done_ "事务部署预览完成（零写入）"
-else
-  # shellcheck disable=SC2086
-  flow_cli apply --repository "$REPO_DIR" $flow_apply_arguments --json
-  done_ "release 已激活；如 Herdr Core 已运行，请手工 reload/restart"
 fi
 
 step "切换到 emacs-main layout"

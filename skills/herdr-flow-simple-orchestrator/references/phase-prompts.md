@@ -1,7 +1,8 @@
 # Short role tasks
 
 Use this common structure. Replace every placeholder; include only relevant
-inputs/commands. Preserve the existing dev/review/test template direction.
+inputs/commands. Preserve the direction of the same-name role templates
+(researcher, scope, document, developer, reviewer, tester).
 
 ```text
 Logical role: ROLE. Task: concise objective.
