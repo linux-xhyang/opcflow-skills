@@ -76,6 +76,68 @@ developer、reviewer、tester。每个模板执行 `opc-agent-model launch --rol
   reviewer、tester。无法识别的自定义模板不做推断，也不会因此被拒绝。
 - 直接运行 launcher（例如 `opc-agent-model launch --role coordinator`）的行为不变。
 
+## Codex 会话隔离
+
+Codex 默认可连接共享的后台 app-server daemon，该进程会保留首次启动它的终端
+环境（`HC_TERMINAL_ID`、`OPCFLOW_AGENT_ROLE` 等），并带入之后连接它的其他会话的
+shell snapshot 和工具进程。Herdr Simple Flow 管理的交互式 Codex 入口因此都带
+`--no-daemon`，让每个会话使用自己的 app-server：
+
+- 角色启动：全局示例的 `[agents.codex].command` 为
+  `["codex", "--no-daemon", "--no-alt-screen"]`，模型和权限参数照常追加。
+- Quick Commands 新会话：以 `codex` 为可执行文件名的交互式启动 argv（不带子命令，
+  或带 `resume` / `fork`）在 `--` 前保留且只保留一个 `--no-daemon`。选项的值
+  （如 `--model --no-daemon`、`--env saved`）、`--` 之后的参数和字面 prompt 原样
+  保留。`codex agents` 也是交互式入口，但它的 `--no-daemon` 是子命令自己的参数，
+  因此放在 `agents` 之后，同样只保留一个。`codex exec`、`codex review` 等非交互
+  子命令不加入该参数，argv 与之前完全相同；其他 CLI 的 argv 不变。
+  判断依据是已安装 Codex 的子命令列表：`models` 不在其中，`codex models` 是以
+  `models` 为字面 prompt 的交互式会话，同样会加入该参数。
+- Sessions 恢复与 fork：已有的 `--no-daemon` 行为不变。
+
+模型发现只读取 `CODEX_HOME/models_cache.json`，不执行 Codex 命令；带
+`--no-daemon` 的上述 command 仍可读取缓存。模型发现与 Quick Commands 的判断彼此
+独立：command 中出现 `exec`、`models` 等未支持的上下文参数时，模型发现一律拒绝
+读取缓存，只提供 Custom，无论该词在 Codex 中是子命令还是 prompt。
+
+在普通 shell 直接输入 `codex` 不经过以上入口，仓库无法拦截。需要立即避开共享
+daemon 时，直接运行 `codex --no-daemon`；恢复已有会话使用
+`codex --no-daemon resume <id>`（参数放在 `resume` 前）或 Herdr Sessions。
+本仓库不安装全局 alias/wrapper，也不重启、终止或替换已在运行的 daemon；已有
+daemon 在其自然退出前仍保留旧环境。
+
+全局配置若为独立保存的文件（不是指向仓库示例的软链接），部署会按设计保留它，
+不会自动加入 `--no-daemon`；请手动把该参数加到 `[agents.codex].command`。
+
+## 角色来源
+
+- 没有收到 worker 合同，Core 元数据也不是 worker 形态（带 worker 模板或 Simple
+  Flow worker labels 即为 worker 形态）的会话，包括不在 Herdr 中运行或 Core 不可用
+  的会话，是普通交互会话，按 Coordinator 处理：普通对话、问答和状态回答照常进行。
+  这不代表已核验 parent；向 Herdr 派发 worker 之前，必须先确认当前终端。
+- 没有收到 worker 合同，但已确认地址的 Core 元数据是 worker 形态：该终端是合同
+  尚未到达的受管 worker，不作为 Coordinator，不派发任务，等待合同并报告。
+- 收到 Coordinator 的显式任务合同，且 `hc get` 返回的 Core 元数据与合同一致
+  （worker 模板、Coordinator parent、`flow=herdr-simple` 与 `role` labels）时，才是
+  已核验的 worker。
+- 收到合同，但没有与本终端对应的 Core worker 证据，或合同角色与 `labels.role`、
+  模板不一致时，不推断角色，不按 worker 执行合同，报告冲突并等待澄清。
+
+launcher 在启动时写入环境变量 `OPCFLOW_AGENT_ROLE`，但该变量不是角色权威：
+它不参与 launcher 的角色校验，也可能经共享进程出现在其他会话的工具环境里。
+不要仅凭它判定角色。
+
+工具环境里的 `HC_TERMINAL_ID` 同样只是查找线索：不带 `--terminal` 运行
+`scripts/resolve-current-parent.py` 或 `hc get` 时，查到的是这个继承来的 ID，
+它可能来自共享 daemon 或另一个终端，即使对应记录在线也不能证明是当前会话。
+当前终端地址须独立确认（例如 Herdr 界面中本终端的地址，或已知的当前原生进程
+与终端的绑定），再用 `--terminal` 解析并核对地址和 created_ms；不能仅凭工作
+目录、其他在线记录或环境变量推测。无法确认时不向未核验的 parent 派发。
+
+只有 Coordinator 派发。`hc run` / `hc send` 之前用 `hc get` 读取 parent 的 Core
+记录；parent 若是 worker 形态，拒绝派发并报告。singleton 检查脚本只确认 parent
+在线，不做这项判断。
+
 ## 生效与复用
 
 每次任务重读配置。launch_digest 只反映 agent/model/最终 argv，技能变化不要求

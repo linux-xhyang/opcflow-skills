@@ -47,16 +47,74 @@ the worker's `labels.role` are always the same role name.
   a known managed template; it does not select another role or another terminal on
   behalf of the caller.
 
+**Role provenance:** a session is a worker only when a Coordinator's explicit
+task contract and its verified Core metadata agree: a worker template, a
+Coordinator parent, `flow=herdr-simple` and the same `labels.role`. Core
+metadata is worker-shaped when the terminal has a worker template, or Simple
+Flow worker labels. Four cases are kept apart:
+
+- **No worker contract and no worker-shaped Core metadata.** Core shows an
+  ordinary terminal for the established address, or Core is unavailable because
+  the session runs outside Herdr. The session is an ordinary interactive session
+  and therefore a Coordinator. Dialogue, questions, status and read-only checks
+  continue. It claims no verified parent; dispatching a worker also needs the
+  proven current terminal described in section 1.
+- **No worker contract, but worker-shaped Core metadata for the established
+  address.** The terminal is a managed worker whose contract has not arrived or
+  was not retained. It is not a Coordinator: it does not dispatch work or fall
+  back to the Coordinator default. It waits for its contract and reports the
+  missing contract to its Coordinator or the user.
+- **A contract was supplied and Core metadata matches it.** The session is a
+  verified worker and executes only its assigned contract.
+- **A contract was supplied, but matching identity is unavailable or
+  conflicting:** no Core worker evidence for this terminal, or a contract role
+  that differs from `labels.role`, the template or the command role. The
+  contract is unverified. The session infers no role, does not execute the
+  contract as a worker, and reports the conflict to the Coordinator or user.
+
+`OPCFLOW_AGENT_ROLE` is only a marker the launcher writes at start; a shared
+process can carry it into another session, so it never selects, promotes or
+demotes a role. A shell snapshot or tool output is not terminal origin: the
+current terminal is established as section 1 describes and then read with
+`hc get` (address, created_ms, parent, template, labels).
+
 ## 1. Establish context and scope
 
-Read project instructions and the user's authorization. Resolve the current
-terminal with `scripts/resolve-current-parent.py`; supply `--terminal` only when
-it is the known current terminal. If Core context is unavailable, report the
-missing integration rather than selecting another terminal from the list.
-If HC_TERMINAL_ID is stale, use an independently known current address with
-`--terminal` and verify Core address/created_ms; never save a guessed terminal or
-rewrite another CLI session. Pass this verified parent explicitly to hc commands.
-A new task resumes from its recorded parent only after rechecking that identity.
+Read project instructions and the user's authorization. Establish the current
+terminal before any lookup with `--terminal` and before any dispatch:
+
+1. Establish the caller's address independently of the tool environment: the
+   address shown for this terminal in the Herdr UI and confirmed for this
+   session, or a binding between the current native CLI process and its
+   terminal that is already known. Never guess it from the working directory,
+   another live Core record or an environment variable alone.
+2. Resolve that address with `scripts/resolve-current-parent.py --terminal
+   ADDRESS` and check the returned address and `created_ms` against what was
+   established.
+3. Without `--terminal`, the helper and `hc get` look up the inherited
+   `HC_TERMINAL_ID`. That result is a lookup hint only. A shared app-server or
+   another terminal can supply that ID, and a live record under it does not
+   prove that it is the caller. Compare it with the established address; when
+   they differ, the established address wins.
+
+A session started through a managed entry (role launcher, Quick Commands,
+Sessions) runs `codex --no-daemon`, so its inherited ID normally is its own. It
+still follows the same steps; when the hint equals the established address, one
+lookup confirms both. A terminal whose address and `created_ms` were already
+verified, such as a parent recorded in the run log, proceeds by rechecking that
+identity with `hc get`; a new task resumes from its recorded parent only after
+that recheck.
+
+Read the established address's Core record before the first dispatch. When it
+is worker-shaped, the session is a worker without a contract: do not dispatch,
+and wait and report as described under Role provenance.
+
+If the caller's address cannot be established, or Core context is unavailable,
+do not dispatch to an unverified parent and do not select another terminal from
+the list. Report the unverified origin or missing integration. Ordinary
+conversation and read-only work continue, and the user may choose to handle the
+task directly. Never save a guessed terminal or rewrite another CLI session.
+Pass the verified parent explicitly to hc commands.
 Create a unique temporary run directory and a Markdown run log. Record parent
 address + created_ms, canonical source workspace, role/terminal identities,
 tasks, report paths, delivery receipts and acceptance verdicts.
@@ -129,6 +187,12 @@ The template name equals the logical role. `coordinator` is the Coordinator entr
 described above and is never dispatched as a worker.
 
 ## 3. Reuse or start exactly one worker
+
+Only a Coordinator dispatches. Before `hc run` or `hc send`, read the parent's
+Core record with `hc get PARENT`. When it is worker-shaped (a worker template,
+or Simple Flow worker labels), reject it as the dispatch parent: do not dispatch,
+and report that a managed worker cannot act as a Coordinator. The helper below
+only checks that the proposed parent is live; it does not make this check.
 
 Before every task run the read-only helper:
 

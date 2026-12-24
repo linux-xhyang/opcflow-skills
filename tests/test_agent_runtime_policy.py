@@ -133,6 +133,32 @@ class RuntimePolicyTest(unittest.TestCase):
             with self.assertRaisesRegex(policy.PolicyError, 'migrate'):
                 policy.load_config(self.workspace)
 
+    def test_repo_codex_profile_isolates_each_interactive_launch_from_shared_daemon(self):
+        with mock.patch.dict('os.environ', {'XDG_CONFIG_HOME': str(self.root)}, clear=True):
+            config = policy.load_config(self.workspace)
+        self.assertEqual(config['global_source'], str(policy.EXAMPLE))
+        example = policy._read(policy.EXAMPLE)
+        for role in ('coordinator', 'researcher', 'scope'):
+            with self.subTest(role=role):
+                result = policy.resolve_role(config, role)
+                argv = result['argv']
+                self.assertEqual(result['agent'], 'codex')
+                # One standalone launch option, ahead of every other argument.
+                self.assertEqual(argv.count('--no-daemon'), 1)
+                self.assertEqual(argv[:3], ['codex', '--no-daemon', '--no-alt-screen'])
+                # Model and permission arguments keep their meaning.
+                model = example['roles'].get(role, {}).get('model')
+                self.assertEqual(result['model'], model)
+                self.assertEqual(argv.count('--model'), 1 if model else 0)
+                if model:
+                    self.assertEqual(argv[argv.index('--model') + 1], model)
+                self.assertEqual(argv.count('--dangerously-bypass-approvals-and-sandbox'), 1)
+                self.assertTrue(result['bypass_requested'])
+        # Other CLIs in the same file are untouched.
+        self.assertEqual(example['agents']['claude']['command'], ['claude'])
+        self.assertEqual(example['agents']['traex']['command'], ['traex', '--no-daemon'])
+        self.assertEqual(policy.resolve_role(config, 'developer')['argv'][:1], ['claude'])
+
     def test_read_is_side_effect_free(self):
         before = self.global_path.read_bytes()
         with mock.patch('subprocess.run', side_effect=AssertionError('must not spawn')):

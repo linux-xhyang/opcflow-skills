@@ -429,6 +429,7 @@ class AgentRoleEditorTest(unittest.TestCase):
         commands = (["traex", "exec"], ["traex", "run", "prompt"],
                     ["codex", "--oss"], ["codex", "--remote"],
                     ["codex", "-p", "work"], ["codex", "-c", "x=y"],
+                    ["codex", "--no-daemon", "exec"], ["codex", "--no-daemon", "models"],
                     ["claude", "--settings", "alternate.json"], ["claude", "prompt"])
         for command in commands:
             with self.subTest(command=command):
@@ -455,10 +456,12 @@ class AgentRoleEditorTest(unittest.TestCase):
                        {"slug": "hidden", "display_name": "Hidden", "visibility": "hide"}],
         }))
         config = launcher.load_config(self.workspace, self.global_config)
-        config["global"]["agents"]["codex"]["command"] = ["codex", "--no-alt-screen"]
-        with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}, clear=False):
+        config["global"]["agents"]["codex"]["command"] = ["codex", "--no-alt-screen", "--no-daemon"]
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}, clear=False), \
+             mock.patch.object(launcher.subprocess, "run", side_effect=AssertionError("must not run Codex")):
             catalog = launcher.discover_models(config, "codex")
         self.assertEqual(catalog["status"], "cached")
+        self.assertEqual(catalog["source"], "Codex account cache")
         self.assertEqual(catalog["freshness"], "fresh")
         self.assertEqual([item["value"] for item in catalog["models"]], ["listed"])
         self.assertEqual(catalog["models"][0]["label"], "Ferry GPT-6.2-Astra")

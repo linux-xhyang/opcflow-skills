@@ -7,7 +7,7 @@ agent = "codex"
 permission_mode = "bypass_permissions"
 
 [agents.codex]
-command = ["codex", "--no-alt-screen"]
+command = ["codex", "--no-daemon", "--no-alt-screen"]
 model_args = ["--model"]
 bypass_args = ["--dangerously-bypass-approvals-and-sandbox"]
 

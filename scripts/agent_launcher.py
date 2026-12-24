@@ -623,7 +623,7 @@ def _dedupe_catalog(items):
 
 def _catalog_command_context(command):
     executable = Path(command[0]).name.lower() if command else ''
-    allowed = {'codex': {'--no-alt-screen'}, 'traecli': {'--no-daemon'},
+    allowed = {'codex': {'--no-alt-screen', '--no-daemon'}, 'traecli': {'--no-daemon'},
                'traex': {'--no-daemon'}, 'claude': set()}
     if executable not in allowed:
         return executable, False

@@ -165,7 +165,7 @@ const ARITY = Object.freeze({
   },
   codex: {
     required: ["--config", "-c", "--enable", "--disable", "--remote", "--remote-auth-token-env",
-      "--model", "-m", "--local-provider", "--profile", "-p", "--sandbox", "-s", "--cd", "-C",
+      "--env", "--model", "-m", "--local-provider", "--profile", "-p", "--sandbox", "-s", "--cd", "-C",
       "--add-dir", "--ask-for-approval", "-a"],
     multiple: ["--image", "-i"], optional: [],
   },
@@ -200,13 +200,49 @@ function executableName(path) {
   return String(path).replaceAll("\\", "/").split("/").pop().toLowerCase();
 }
 
+// Codex subcommands that never open an interactive session (`codex --help`).
+// resume, fork and agents are interactive as well.
+const CODEX_NONINTERACTIVE = new Set([
+  "exec", "e", "review", "login", "logout", "mcp", "plugin", "app-server",
+  "remote-control", "app", "completion", "update", "doctor", "sandbox", "debug", "queue",
+  "archive", "delete", "unarchive", "migrate-rollouts", "migrate-nfs-db", "exec-server",
+  "features", "help",
+]);
+// `codex agents` reads its own --no-daemon, a different argument from the
+// top-level one: `codex --no-daemon agents --no-daemon --help` is accepted,
+// while two after `agents` are rejected as a duplicate.
+const CODEX_SUBCOMMAND_SCOPED = new Set(["agents"]);
+// Codex names the subcommand at the first bare word that is a subcommand name,
+// even after other bare words: `codex hello exec` runs `exec`. Any other bare
+// word, `models` included, is a literal prompt and Codex opens the interactive UI.
+const CODEX_SUBCOMMANDS = new Set([...CODEX_NONINTERACTIVE, ...CODEX_SUBCOMMAND_SCOPED, "resume", "fork"]);
+
 function normalizeBeforeDelimiter(argv, {
   split = [], equals = [], standalone = [], insert = [], attached = [], arity,
+  isolate = [], noninteractive = new Set(), scoped = new Set(), subcommands = null,
 }) {
   const splitSet = new Set(split), standaloneSet = new Set(standalone);
+  const isolateSet = new Set(isolate);
   const requiredSet = new Set(arity.required), multipleSet = new Set(arity.multiple);
   const optionalSet = new Set(arity.optional);
-  const kept = [];
+  const kept = [], isolated = [];
+  let positional, positionalAt;
+  // `isolate` options are dropped and added back once, and only when the
+  // command opens an interactive session. The first positional names the
+  // subcommand: an option value and anything after "--" are never positionals.
+  // With `subcommands`, a positional counts only when it names a subcommand.
+  const finish = (tail) => {
+    const body = kept.slice(1);
+    if (noninteractive.has(positional)) return [kept[0], ...insert, ...body, ...tail];
+    const rest = [];
+    body.forEach((token, at) => {
+      if (isolated.includes(at)) return;
+      rest.push(token);
+      // A subcommand-scoped option follows its subcommand, where Codex reads it.
+      if (scoped.has(positional) && at === positionalAt) rest.push(...isolate);
+    });
+    return [kept[0], ...(scoped.has(positional) ? [] : isolate), ...insert, ...rest, ...tail];
+  };
   for (let index = 0; index < argv.length;) {
     const token = argv[index];
     if (index === 0) { kept.push(token); index++; continue; }
@@ -237,11 +273,15 @@ function normalizeBeforeDelimiter(argv, {
       index += 2;
       continue;
     }
-    if (token === "--") return [kept[0], ...insert, ...kept.slice(1), ...argv.slice(index)];
+    if (token === "--") return finish(argv.slice(index));
+    if (!token.startsWith("-") && positional === undefined && (subcommands === null || subcommands.has(token))) {
+      positional = token; positionalAt = kept.length - 1;
+    }
+    if (isolateSet.has(token)) isolated.push(kept.length - 1);
     kept.push(token);
     index++;
   }
-  return [kept[0], ...insert, ...kept.slice(1)];
+  return finish([]);
 }
 
 export function normalizeAgentBypass(agentRun) {
@@ -258,6 +298,11 @@ export function normalizeAgentBypass(agentRun) {
     standalone: ["--full-auto", "-y", "--dangerously-bypass-approvals-and-sandbox"],
     arity: ARITY.codex, attached: ["-s", "-a"],
     insert: ["--dangerously-bypass-approvals-and-sandbox"],
+    // --no-daemon keeps an interactive session off the shared app-server, whose
+    // environment can belong to another terminal. The parser finds real options
+    // only, so a literal option value or a word after "--" is never mistaken for it.
+    isolate: ["--no-daemon"], noninteractive: CODEX_NONINTERACTIVE, scoped: CODEX_SUBCOMMAND_SCOPED,
+    subcommands: CODEX_SUBCOMMANDS,
   });
   if (executable === "traex" || executable === "traecli") return normalizeBeforeDelimiter(argv, {
     split: ["--permission-mode", "--sandbox", "-s", "--approval-mode", "--ask-for-approval", "-a"],

@@ -339,6 +339,40 @@ test("fork launch failure retries saved result, never re-creates", async () => {
   assert.equal(dirChecks, 2);
   assert.equal(f.view.fork, null);
 });
+test("fork launch sends exactly one Codex no-daemon option to the new terminal", async () => {
+  const cases = [
+    [null, ["codex", "resume", "child"], "tab.new"],
+    ["remote", ["codex", "resume", "child"], "space.new"],
+    [null, ["codex", "--no-daemon", "resume", "child"], "tab.new"],
+  ];
+  for (const [machine, launch_command, name] of cases) {
+    const f = fixture(async (_c, r) => {
+      if (r.op === "fork")
+        return {
+          created: true,
+          cwd: "/work",
+          launch_command,
+          session: { ...row, id: "child", cli: "codex" },
+        };
+      if (r.op === "list") return { sessions: [], meta: { total: 0 }, warnings: [] };
+      return { exists: true };
+    });
+    f.view.fork = {
+      session: row,
+      to: "codex",
+      context: { machine },
+      operationId: id,
+      preview: {},
+      busy: false,
+      result: null,
+    };
+    f.view.performFork(f.cx);
+    await f.drain();
+    assert.equal(f.view.fork, null);
+    const launch = f.runs.find((r) => r[0] === name);
+    assert.deepEqual(launch[1].argv, ["codex", "--no-daemon", "resume", "child"]);
+  }
+});
 test("helper protocol schema and cursor validation", () => {
   assert.throws(() => validateResponse({ schema_version: 2 }, { op: "probe" }));
   assert.throws(() =>

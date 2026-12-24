@@ -134,6 +134,47 @@ class AgentLauncherTest(unittest.TestCase):
             with self.subTest(terminal=terminal):
                 self.assertEqual(launcher.effective_role('coordinator', self.root, self.config, terminal)['role'], 'coordinator')
 
+    def test_ambient_role_marker_never_selects_promotes_or_demotes_a_role(self):
+        labels = {'flow': 'herdr-simple', 'role': 'developer', 'workspace': str(self.root)}
+        verified = {'template': 'developer', 'parent': 't9', 'labels': labels}
+        for ambient in ('scope', 'developer', 'coordinator', ''):
+            with self.subTest(ambient=ambient), mock.patch.dict('os.environ', {'OPCFLOW_AGENT_ROLE': ambient}):
+                # Verified Core metadata and the command role agree: the role is theirs.
+                self.assertEqual(launcher.effective_role('developer', self.root, self.config, verified)['role'], 'developer')
+                # The marker cannot replace missing Core evidence for a worker template.
+                for terminal in ({'template': 'developer', 'parent': 't9'}, {'template': 'developer'}):
+                    with self.subTest(terminal=terminal), self.assertRaisesRegex(
+                            launcher.PolicyError, 'requires Simple Flow worker labels|requires a Coordinator parent'):
+                        launcher.effective_role('developer', self.root, self.config, terminal)
+                # Without Core context the command role stands; the marker selects nothing.
+                self.assertEqual(launcher.effective_role('developer', self.root, self.config, None)['role'], 'developer')
+                # The marker cannot override a disagreeing label or command role.
+                with self.assertRaisesRegex(launcher.PolicyError, 'differs from Simple Flow label role'):
+                    launcher.effective_role('scope', self.root, self.config, verified)
+                with self.assertRaisesRegex(launcher.PolicyError, 'not a Simple Flow worker'):
+                    launcher.effective_role('coordinator', self.root, self.config, verified)
+                # An ordinary session stays a Coordinator whatever the marker says.
+                for terminal in (None, {'parent': None}, {'template': None, 'parent': None},
+                                 {'template': 'coordinator', 'parent': None}):
+                    with self.subTest(coordinator=terminal):
+                        self.assertEqual(launcher.effective_role('coordinator', self.root, self.config, terminal)['role'],
+                                         'coordinator')
+                with self.assertRaisesRegex(launcher.PolicyError, 'not a Simple Flow worker'):
+                    launcher.effective_role('coordinator', self.root, self.config, verified)
+
+    def test_ambient_role_marker_is_replaced_by_the_verified_launch_role(self):
+        resolved = launcher.effective_role('developer', self.root, self.config)
+        labels = {'flow': 'herdr-simple', 'role': 'developer', 'workspace': str(self.root),
+                  'launch_digest': resolved['launch_digest'], 'agent': resolved['agent'], 'model': resolved['model']}
+        with mock.patch.dict('os.environ', {'HC_TERMINAL_ID': 't8', 'OPCFLOW_AGENT_ROLE': 'scope'}), \
+             mock.patch.object(launcher, 'core_terminal', return_value={
+                 'labels': labels, 'template': 'developer', 'parent': 't9'}), \
+             mock.patch('shutil.which', return_value='/bin/codex'), mock.patch('os.execvp') as execute:
+            self.assertEqual(self.call('launch', '--role', 'developer')[0], 0)
+            execute.assert_called_once_with('codex', resolved['argv'])
+            # The stale marker is replaced by the verified launch role before exec.
+            self.assertEqual(launcher.os.environ['OPCFLOW_AGENT_ROLE'], 'developer')
+
     def test_missing_executable_fails_before_exec(self):
         with mock.patch('shutil.which', return_value=None), mock.patch('os.execvp') as execute:
             code, _, err = self.call('launch', '--role', 'developer')
