@@ -409,6 +409,79 @@ test("transport serializes on one host and preserves positional payload", async 
   assert.equal(calls[0].options.on, "r");
   assert.equal(JSON.parse(calls[0].args.at(-1)).title, "`secret` $(x) space");
 });
+// A manual clock for backend timers. `advance` fires due timers in time order.
+function clockCx() {
+  let now = 0;
+  const timers = [],
+    fired = [];
+  const cx = {
+    timer: {
+      after(ms, fn, opts) {
+        const timer = {
+          at: now + ms,
+          fn,
+          opts,
+          cancelled: false,
+          cancel() {
+            this.cancelled = true;
+          },
+        };
+        timers.push(timer);
+        return timer;
+      },
+    },
+  };
+  const settle = () => new Promise((r) => setImmediate(r));
+  async function advance(ms) {
+    // Let requests launched by earlier ticks start before choosing timers.
+    await settle();
+    const until = now + ms;
+    for (;;) {
+      const due = timers
+        .filter((t) => !t.cancelled && t.at <= until)
+        .sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      now = due.at;
+      deliver(due);
+      await settle();
+      await settle();
+    }
+    now = until;
+    await settle();
+  }
+  function deliver(timer) {
+    timer.cancelled = true;
+    fired.push(timer.at);
+    timer.fn();
+  }
+  // Time passes without delivering any timer.
+  async function jump(ms) {
+    await settle();
+    now += ms;
+    await settle();
+  }
+  // Delivers the timers due at `at` now, even if that moment has passed.
+  async function deliverLate(at) {
+    await settle();
+    for (const timer of timers.filter((t) => !t.cancelled && t.at === at)) {
+      deliver(timer);
+      await settle();
+      await settle();
+    }
+    await settle();
+  }
+  return { cx, timers, fired, advance, jump, deliverLate, now: () => now };
+}
+// Follows a promise without waiting for it: read `status` at any moment.
+const watch = (promise) => {
+  const state = { status: "pending" };
+  promise.then(
+    (value) => Object.assign(state, { status: "fulfilled", value }),
+    (error) => Object.assign(state, { status: "rejected", error }),
+  );
+  return state;
+};
+
 test("transport times out disconnected calls and unblocks host queue", async () => {
   let first = true;
   const timers = [];
@@ -419,8 +492,8 @@ test("transport times out disconnected calls and unblocks host queue", async () 
   );
   const cx = {
     timer: {
-      after(_ms, fn) {
-        timers.push(fn);
+      after(ms, fn) {
+        timers.push({ ms, fn });
       },
     },
   };
@@ -431,13 +504,202 @@ test("transport times out disconnected calls and unblocks host queue", async () 
   );
   const rejected = assert.rejects(pending, /超时/);
   await new Promise((r) => setImmediate(r));
-  timers[0]();
+  // Time passes in order: the host timeout releases the queue before the deadline.
+  timers.sort((a, b) => a.ms - b.ms).forEach((timer) => timer.fn());
   await rejected;
   assert.equal(
     (await backend.request({ machine: "timeout-host" }, { op: "probe" }, cx))
       .schema_version,
     1,
   );
+});
+
+test("backend timers outlive the view and are cancelled once the request settles", { timeout: 5000 }, async () => {
+  const clock = clockCx();
+  const backend = createBackend(async () => ({ code: 0, stdout: '{"schema_version":1}' }));
+  assert.equal((await backend.request({ machine: "m" }, { op: "probe" }, clock.cx)).schema_version, 1);
+  assert.ok(clock.timers.length >= 1);
+  assert.ok(clock.timers.every((timer) => timer.opts?.owner === null && timer.cancelled));
+});
+
+test("queue wait is bounded and a request timed out in the queue never launches", { timeout: 5000 }, async () => {
+  const clock = clockCx(),
+    launches = [];
+  let calls = 0;
+  const backend = createBackend(async (_command, _args, options) => {
+    launches.push({ on: options.on, at: clock.now() });
+    // The first two commands hang; the third answers.
+    return ++calls < 3
+      ? new Promise(() => {})
+      : { code: 0, stdout: '{"schema_version":1,"sessions":[],"meta":{"total":0,"next_offset":null}}' };
+  });
+  const request = () => backend.request({ machine: "m" }, { op: "list" }, clock.cx);
+  const first = watch(request());
+  await clock.advance(1000);
+  assert.deepEqual(launches.map((l) => l.at), [0]);
+  // Two more requests wait behind the first, whose command hangs.
+  const second = watch(request()),
+    third = watch(request());
+  // At 33s the first caller times out and its gate opens: the second request
+  // launches with 1s left, the third keeps waiting.
+  await clock.advance(32000);
+  assert.deepEqual(launches.map((l) => l.at), [0, 33000]);
+  assert.equal(first.status, "rejected");
+  assert.match(String(first.error), /超时/);
+  assert.equal(second.status, "pending");
+  assert.equal(third.status, "pending");
+  // At 34s both waiting callers time out. The second is already running; the third is
+  // still queued and must never launch.
+  await clock.advance(1000);
+  for (const state of [second, third]) {
+    assert.equal(state.status, "rejected");
+    assert.match(String(state.error), /超时/);
+  }
+  assert.ok(clock.timers.every((timer) => timer.opts?.owner === null));
+  // A request arriving after that still waits behind the running second
+  // command and the abandoned third one, then completes.
+  const fourth = watch(request());
+  await clock.advance(31999);
+  assert.deepEqual(launches.map((l) => l.at), [0, 33000]);
+  assert.equal(fourth.status, "pending");
+  await clock.advance(1);
+  assert.deepEqual(launches.map((l) => l.at), [0, 33000, 66000]);
+  assert.equal(fourth.status, "fulfilled");
+  assert.equal(fourth.value.schema_version, 1);
+  assert.ok(clock.timers.every((timer) => timer.cancelled));
+});
+
+test("a queued request past its deadline never launches when the queue opens before its timer", { timeout: 5000 }, async () => {
+  const clock = clockCx(),
+    launches = [];
+  const realNow = Date.now;
+  // The backend reads the wall clock, so it follows the manual clock here.
+  Date.now = () => 1700000000000 + clock.now();
+  try {
+    let calls = 0;
+    const backend = createBackend(async (_command, _args, options) => {
+      launches.push({ on: options.on, at: clock.now() });
+      // The first command hangs; a mutation would answer at once.
+      return ++calls === 1
+        ? new Promise(() => {})
+        : { code: 0, stdout: '{"schema_version":1}' };
+    });
+    const request = (op) => backend.request({ machine: "late" }, { op }, clock.cx);
+    const first = watch(request("probe"));
+    await clock.advance(5);
+    // The mutation is due at 33005ms.
+    const mutation = watch(request("mutate"));
+    // At 33010ms the first request's deadline and gate are delivered, and the
+    // promise continuations run. The mutation's own timer is still not delivered.
+    await clock.jump(33005);
+    await clock.deliverLate(33000);
+    assert.equal(first.status, "rejected");
+    assert.deepEqual(launches.map((l) => l.at), [0]);
+    assert.equal(mutation.status, "rejected");
+    assert.match(String(mutation.error), /会话请求超时，请检查目标机器连接/);
+    assert.equal(clock.fired.includes(33005), false);
+    // The next same-host request starts and completes.
+    const next = watch(request("probe"));
+    await clock.advance(0);
+    assert.deepEqual(launches.map((l) => l.at), [0, 33010]);
+    assert.equal(next.status, "fulfilled");
+    assert.equal(next.value.schema_version, 1);
+    assert.ok(clock.timers.every((timer) => timer.cancelled));
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("a caller that timed out keeps its host gate until its command settles", { timeout: 5000 }, async () => {
+  for (const finish of ["resolve", "reject", "never"]) {
+    const clock = clockCx(),
+      launches = [];
+    let calls = 0,
+      end;
+    const backend = createBackend(async () => {
+      launches.push(clock.now());
+      // The first command hangs for good, the second ends when `end` is
+      // called, and later commands answer.
+      if (++calls === 1) return new Promise(() => {});
+      if (calls === 2)
+        return new Promise((resolve, reject) => {
+          end =
+            finish === "reject"
+              ? () => reject(new Error("helper failed"))
+              : () => resolve({ code: 0, stdout: '{"schema_version":1}' });
+        });
+      return { code: 0, stdout: '{"schema_version":1}' };
+    });
+    const request = () =>
+      backend.request({ machine: finish }, { op: "mutate", action: "rename" }, clock.cx);
+    const first = watch(request());
+    await clock.advance(1000);
+    const second = watch(request());
+    // The second request spends 32s of its 33s in the queue, launches at 33s
+    // and times out at 34s, while its mutation is still running.
+    await clock.advance(33000);
+    assert.deepEqual(launches, [0, 33000]);
+    assert.equal(first.status, "rejected");
+    assert.equal(second.status, "rejected");
+    const third = watch(request());
+    await clock.advance(6000);
+    // The next same-host request must not overlap that running mutation.
+    assert.deepEqual(launches, [0, 33000]);
+    assert.equal(third.status, "pending");
+    if (finish !== "never") end();
+    await clock.advance(0);
+    if (finish === "never") {
+      // Nothing settles the command: the gate opens 33s after its launch.
+      assert.deepEqual(launches, [0, 33000]);
+      await clock.advance(26000);
+    }
+    assert.deepEqual(launches, [0, 33000, finish === "never" ? 66000 : 40000]);
+    assert.equal(third.status, "fulfilled");
+    assert.equal(third.value.schema_version, 1);
+    assert.ok(clock.timers.every((timer) => timer.cancelled));
+  }
+});
+
+test("a failed or invalid command releases the host queue for the next request", { timeout: 5000 }, async () => {
+  const unhandled = [];
+  const listener = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", listener);
+  try {
+    const clock = clockCx(),
+      replies = [
+        [{ code: 1, stderr: "helper failed\n" }, /helper failed/],
+        // A list response without a sessions field.
+        [{ code: 0, stdout: '{"schema_version":1}' }, /会话列表响应格式无效/],
+        [new Error("exec failed"), /exec failed/],
+        [
+          { code: 0, stdout: '{"schema_version":1,"sessions":[],"meta":{"total":0,"next_offset":null}}' },
+          null,
+        ],
+      ];
+    let calls = 0;
+    const backend = createBackend(async () => {
+      const reply = replies[calls++][0];
+      if (reply instanceof Error) throw reply;
+      return reply;
+    });
+    for (const [index, [, error]] of replies.entries()) {
+      const state = watch(backend.request({ machine: "errors" }, { op: "list" }, clock.cx));
+      await clock.advance(0);
+      assert.equal(calls, index + 1, "the next request starts");
+      if (error) {
+        assert.equal(state.status, "rejected");
+        assert.match(String(state.error), error);
+      } else {
+        assert.equal(state.status, "fulfilled");
+        assert.equal(state.value.schema_version, 1);
+      }
+    }
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(unhandled, []);
+    assert.ok(clock.timers.every((timer) => timer.cancelled));
+  } finally {
+    process.off("unhandledRejection", listener);
+  }
 });
 
 test('directory continue button opens the searchable picker without auto-resume', () => {
