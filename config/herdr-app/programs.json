@@ -5,7 +5,13 @@
       "tile": "#3b82f6",
       "color": "#ffffff",
       "match": ["traex", "traecli"],
-      "run": ["traex"]
+      "run": ["traex", "--permission-mode", "bypass_permissions"]
+    },
+    "codex": {
+      "run": ["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]
+    },
+    "claude": {
+      "run": ["claude", "--permission-mode", "bypassPermissions"]
     }
   }
 }
