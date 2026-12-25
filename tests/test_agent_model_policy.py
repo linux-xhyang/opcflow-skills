@@ -237,6 +237,46 @@ class AgentLauncherTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {'args':['--model',model,'--bypass'], 'role':'tester'})
         self.assertFalse((self.root/'never').exists())
 
+    def test_start_coordinator_invokes_core_template_from_actual_cwd(self):
+        # The menu wrapper adds no role, model, label, parent or host of its own.
+        folder = str(self.root / 'space with \'quote\' and $dollar')
+        with mock.patch('os.getcwd', return_value=folder), \
+             mock.patch('os.execvp', side_effect=SystemExit(99)) as execute, \
+             mock.patch.object(launcher, 'load_config', side_effect=AssertionError('must not load config')), \
+             mock.patch.object(launcher, 'effective_role', side_effect=AssertionError('must not resolve a role')), \
+             mock.patch.object(launcher, 'core_terminal', side_effect=AssertionError('must not query Core')), \
+             mock.patch.object(launcher, 'validate_executable', side_effect=AssertionError('must not look up executables')), \
+             mock.patch('shutil.which', side_effect=AssertionError('must not look up executables')), \
+             mock.patch('subprocess.run', side_effect=AssertionError('must not spawn')):
+            with self.assertRaises(SystemExit):
+                launcher.main(['start-coordinator'])
+        execute.assert_called_once_with('hc', ['hc', 'run', '--bg', '--no-parent', '--cwd', folder,
+                                               'coordinator', 'Ready. Wait for the user\'s first instruction.'])
+
+    def test_start_coordinator_takes_no_options(self):
+        for extra in (['--role', 'coordinator'], ['--workspace', '/tmp'], ['--model', 'x'], ['extra']):
+            with self.subTest(extra=extra), mock.patch('os.execvp') as execute, \
+                 mock.patch('sys.stderr', io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    launcher.main(['start-coordinator', *extra])
+            execute.assert_not_called()
+
+    def test_start_coordinator_reports_startup_failures_as_structured_errors(self):
+        # A missing `hc` and a working directory that no longer exists are both
+        # OSError: report them like every other launcher failure, with exit 2.
+        error = FileNotFoundError(2, 'No such file or directory')
+        for source in ('execvp', 'getcwd'):
+            folder = mock.patch('os.getcwd', return_value=str(self.root))
+            failing = mock.patch('os.execvp' if source == 'execvp' else 'os.getcwd', side_effect=error)
+            out, err = io.StringIO(), io.StringIO()
+            # The subcommand takes no options, so it cannot go through `call`.
+            with folder, failing, self.subTest(source=source), \
+                 mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
+                code = launcher.main(['start-coordinator'])
+            self.assertEqual(code, 2)
+            self.assertEqual(out.getvalue(), '')
+            self.assertEqual(json.loads(err.getvalue()), {'error': str(error)})
+
     def test_old_commands_are_not_exposed(self):
         with mock.patch('sys.stderr', io.StringIO()):
             for command in ('set','next','apply','task','notify','collect','pool-control','policy-set'):

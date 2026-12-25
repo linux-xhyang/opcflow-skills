@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, layout, settings } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, layout, settings, hc, notify } from "herdr";
 
 // Keep the panel controls in the requested stable order.  This mod is a thin
 // copy of Herdr's built-in tabs mod so app updates cannot overwrite the extra
@@ -18,6 +18,56 @@ function find(node, id) {
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+
+const COORDINATOR_PROMPT = "Ready. Wait for the user's first instruction.";
+// A Core terminal id such as `t9`. A remote launch returns `machine/t9`, where
+// the machine name is whatever `hc machine` knows: a word, a dotted host or an IP.
+const TERMINAL_ID = /^[A-Za-z0-9_-]+$/;
+
+// The address must be the one this launch can produce: a bare id for a local
+// launch, or `<launched machine>/<id>` for a remote one.
+function returnedAddress(value, machine) {
+  if (typeof value !== "string") return null;
+  const cut = value.indexOf("/");
+  const prefix = cut < 0 ? null : value.slice(0, cut), id = cut < 0 ? value : value.slice(cut + 1);
+  return prefix === machine && TERMINAL_ID.test(id) ? value : null;
+}
+
+// Starts one top-level Coordinator through the Core template and gives its
+// terminal a pane. `target` is the Space captured at click time: the launch goes
+// to that machine and folder even if the person switches Space while `hc` is pending.
+async function startCoordinator(target) {
+  const argv = ["run", "--json", "--bg", "--no-parent"];
+  if (target.machine) argv.push("--on", target.machine);
+  // An empty folder means the target machine's home.
+  if (target.folder) argv.push("--cwd", target.folder);
+  argv.push("coordinator", COORDINATOR_PROMPT);
+  let address;
+  try {
+    const result = await hc(argv);
+    if (result.code !== 0) throw new Error((result.stderr || `hc 退出码 ${result.code}`).trim());
+    address = returnedAddress(JSON.parse(result.stdout)?.address, target.machine);
+    if (!address) throw new Error("hc 未返回本次启动的终端地址");
+  } catch (error) {
+    // Nothing was attached: say why, and leave the tab bar as it was.
+    notify({ title: "无法启动 Coordinator", body: String(error?.message ?? error), level: "error" });
+    return;
+  }
+  // The Core terminal exists now. Attach it only while the same Space is active,
+  // so the person is not pulled to another Space or machine.
+  const now = spaces().find(p => p.active);
+  if (now && now.id === target.id && (now.machine ?? null) === target.machine) run("terminal.keep", { terminal: address });
+  else notify({
+    title: "Coordinator 已在后台启动",
+    // The keep action shows the terminal in the Space that is active when it is
+    // used, so a remote Coordinator needs its own machine's Space in front.
+    body: target.machine
+      ? `Coordinator 运行在 ${target.machine}。请先回到原来的 Space，再点击将其显示出来。`
+      : "当前 Space 已切换。请先回到原来的 Space，再点击将其显示出来。",
+    level: "info",
+    action: { name: "terminal.keep", args: { terminal: address } },
+  });
+}
 
 // A tab Herdr named (unnamed, or after its program) follows its agent's live
 // title, as the agents list does; a name the person gave stays.
@@ -154,6 +204,16 @@ export default class Tabs extends View {
     const specsButton = h_flex().id("specs").h(26).px(8).flex_none().items_center().rounded(6)
       .text_size(12).bg(t.chrome).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "specs" })).child("Specs");
+    // Starts a top-level Coordinator directly; the `+` menu stays as it was.
+    const coordinatorButton = h_flex().id("coordinator-start").h(26).px(8).flex_none().items_center().rounded(6)
+      .text_size(12).bg(t.chrome).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", stop).on_click((_e, cx) => {
+        // Capture the Space now: the spawned task may start after the person has switched.
+        const space = spaces().find(p => p.active);
+        if (!space) { notify({ title: "无法启动 Coordinator", body: "当前没有活动的 Space。", level: "error" }); return; }
+        const target = { id: space.id, machine: space.machine ?? null, folder: space.folder ?? "" };
+        cx.spawn(() => startCoordinator(target));
+      }).child("Coordinator");
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
@@ -161,6 +221,7 @@ export default class Tabs extends View {
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .child(coordinatorButton)
       .child(panelButton("quick-commands", "Quick Commands", "mods/terminals-bar/command.svg"))
       .child(flowRolesButton)
       .child(specsButton)

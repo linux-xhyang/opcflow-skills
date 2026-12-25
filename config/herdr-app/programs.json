@@ -12,6 +12,10 @@
     },
     "claude": {
       "run": ["claude", "--permission-mode", "bypassPermissions"]
+    },
+    "coordinator": {
+      "name": "Coordinator",
+      "run": ["opc-agent-model", "start-coordinator"]
     }
   }
 }

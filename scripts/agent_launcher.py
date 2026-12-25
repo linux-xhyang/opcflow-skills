@@ -778,8 +778,16 @@ def main(argv=None):
     request_group = editor.add_mutually_exclusive_group(required=True)
     request_group.add_argument('--request', help='literal JSON request argv (never evaluated by a shell)')
     request_group.add_argument('--stdin', action='store_true', help='read one JSON request from stdin')
+    # Menu entry for a top-level Coordinator. It only starts the Core template;
+    # the template's own command resolves the configured agent and model.
+    sub.add_parser('start-coordinator', help='start a Coordinator through the Core template, from the current directory')
     args = parser.parse_args(argv)
     try:
+        if args.command == 'start-coordinator':
+            # --no-parent: no parent even when started from a terminal. --bg: return at once.
+            # --cwd: keep the folder the menu launched in; through the API it would be Core's.
+            os.execvp('hc', ['hc', 'run', '--bg', '--no-parent', '--cwd', os.getcwd(),
+                             'coordinator', 'Ready. Wait for the user\'s first instruction.'])
         if args.command == 'config-json':
             payload = sys.stdin.read() if args.stdin else args.request
             result = editor_request(json.loads(payload))
